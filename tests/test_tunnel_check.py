@@ -149,7 +149,24 @@ def test_the_public_hostname_must_redirect_to_access(tmp_path, slack, origin):
     state["public"] = 200  # served without the Access login in front
     result = _run(tmp_path, slack_port, metrics, public)
     assert result.returncode == 1
-    assert len(received) == 1 and b"access" in received[0].lower()
+    assert len(received) == 1 and b"expected Cloudflare Access login redirect" in received[0]
+    assert b"HTTP 200" in received[0]
+
+
+def test_failed_public_request_alerts_once_then_recovers(tmp_path, slack, origin):
+    slack_port, received = slack
+    port, _state = origin
+    metrics = f"http://127.0.0.1:{port}/ready"
+    public = f"http://127.0.0.1:{_free_port()}/"
+
+    for _ in range(2):
+        assert _run(tmp_path, slack_port, metrics, public).returncode == 1
+    assert len(received) == 1
+    assert b"public request failed" in received[0]
+    assert b"curl 7" in received[0]
+    assert b"connect" in received[0].lower()
+    assert _run(tmp_path, slack_port, metrics, f"http://127.0.0.1:{port}/").returncode == 0
+    assert len(received) == 2 and b"recovered (was: public-request-failed)" in received[1]
 
 
 def test_a_redirect_elsewhere_is_not_access(tmp_path, slack, origin):
