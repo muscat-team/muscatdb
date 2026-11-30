@@ -2643,7 +2643,12 @@ def _done_warning(path: Path | None) -> str:
 
 
 def _status_warnings(state: str, error_desc: str) -> tuple[list[str], str]:
-    """Split a done job's stored warning out of ``error_desc`` for display."""
+    """Split a done job's stored warning out of ``error_desc`` for display.
+
+    Any non-empty ``error_desc`` on a done row is shown as a warning, so the
+    two ``done`` saves in :func:`sync_jobs` (which store ``_done_warning``) must
+    stay its only writers for done photometry rows.
+    """
     if state == "done" and error_desc:
         return [error_desc], ""
     return [], error_desc

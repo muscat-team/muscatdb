@@ -1913,6 +1913,31 @@ class TestReducedWithoutGaia:
         finally:
             self._clear_jobs()
 
+    def test_clean_run_has_no_warning(self, monkeypatch, tmp_path):
+        # Gaia answered or the cache hit silently: no Gaia line in the log at all.
+        self._finished_job(monkeypatch, tmp_path, "INFO: reference frame chosen\n" + SUCCESS_LINE)
+        try:
+            saves = self._sync(monkeypatch)
+            assert saves[-1]["state"] == "done"
+            assert saves[-1]["error_desc"] == ""
+        finally:
+            self._clear_jobs()
+
+    def test_rerun_with_gaia_clears_an_earlier_warning(self, monkeypatch, tmp_path):
+        # The rerun's own row still carries the earlier run's warning.
+        self._finished_job(monkeypatch, tmp_path, SUCCESS_LINE)
+        earlier = dict(
+            key=f"photometry:{INST}/{DATE}/{TARGET}", type="photometry", inst=INST,
+            date=DATE, target=TARGET, state="running", returncode=None, elapsed=10,
+            started_at=1.0, error_desc=phot.NO_GAIA_WARNING, run_type="full", params="",
+        )
+        try:
+            saves = self._sync(monkeypatch, [earlier])
+            assert saves[-1]["state"] == "done"
+            assert saves[-1]["error_desc"] == ""
+        finally:
+            self._clear_jobs()
+
     def test_status_of_a_finished_run_reports_the_warning(self, monkeypatch, tmp_path):
         self._finished_job(monkeypatch, tmp_path, NO_GAIA_LINE + SUCCESS_LINE)
         try:
