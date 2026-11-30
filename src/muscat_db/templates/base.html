@@ -35,28 +35,86 @@
     }
     function begin() { active++; notify(); }
     function end() { active = Math.max(0, active - 1); notify(); }
-    function shouldTrack(input) {
+    function sameOriginUrl(input) {
       try {
         var urlStr = (typeof input === 'string') ? input
                    : (input && input.url) ? input.url : String(input);
         var u = new URL(urlStr, window.location.href);
-        var isStatus = u.pathname.endsWith('/status') || u.pathname.endsWith('/status-batch');
-        // GET /api/lco/archive/download/<job id>: the archive page's progress poll.
-        var isProgressPoll = /^\/api\/lco\/archive\/download\/[^\/]+$/.test(u.pathname);
-        return u.origin === window.location.origin && u.pathname.indexOf('/api/') === 0 && !isStatus && !isProgressPoll;
-      } catch (e) { return false; }
+        return u.origin === window.location.origin ? u : null;
+      } catch (e) { return null; }
     }
+    function shouldTrack(u) {
+      if (!u) return false;
+      var isStatus = u.pathname.endsWith('/status') || u.pathname.endsWith('/status-batch');
+      // GET /api/lco/archive/download/<job id>: the archive page's progress poll.
+      var isProgressPoll = /^\/api\/lco\/archive\/download\/[^\/]+$/.test(u.pathname);
+      return u.pathname.indexOf('/api/') === 0 && !isStatus && !isProgressPoll;
+    }
+
+    // Expired Cloudflare Access session (#510). Access answers every request
+    // with a 302 to its cross-origin login page, which sends no CORS headers,
+    // so fetch() rejects with "Failed to fetch" and never sees a status. When a
+    // same-origin request rejects, probe /healthz without following redirects:
+    // the app always answers it with 200 and never redirects it, so an
+    // opaqueredirect can only come from Access. Without Access (local
+    // or dev), or when the network is really down, the probe never says expired.
+    var sessionExpired = false;
+    var sessionProbe = null;
+    function showSessionExpired() {
+      if (document.getElementById('session-expired')) return;
+      if (!document.body) {
+        document.addEventListener('DOMContentLoaded', showSessionExpired);
+        return;
+      }
+      var box = document.createElement('div');
+      box.id = 'session-expired';
+      box.setAttribute('role', 'alert');
+      var text = document.createElement('span');
+      text.textContent = 'Your session has expired. Reload the page to sign in again.';
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn';
+      btn.textContent = 'Reload';
+      btn.addEventListener('click', function () { window.location.reload(); });
+      box.appendChild(text);
+      box.appendChild(btn);
+      document.body.appendChild(box);
+    }
+    function checkSession() {
+      if (sessionExpired) return Promise.resolve(true);
+      if (sessionProbe) return sessionProbe;
+      sessionProbe = origFetch('/healthz', { redirect: 'manual', cache: 'no-store' })
+        .then(function (r) { return r.type === 'opaqueredirect'; }, function () { return false; })
+        .then(function (expired) {
+          sessionProbe = null;
+          if (expired) {
+            sessionExpired = true;
+            showSessionExpired();
+          }
+          return expired;
+        });
+      return sessionProbe;
+    }
+    window.MuscatSession = { check: checkSession };
+
     window.fetch = function (input, init) {
-      if (!shouldTrack(input)) return origFetch(input, init);
-      begin();
+      var u = sameOriginUrl(input);
+      var tracked = shouldTrack(u);
+      if (tracked) begin();
       var p;
       try {
         p = origFetch(input, init);
       } catch (e) {
-        end();
+        if (tracked) end();
         throw e;
       }
-      p.then(end, end);
+      if (tracked) p.then(end, end);
+      // A side branch: the caller still gets the original rejection.
+      if (u) {
+        p.catch(function (err) {
+          if (!err || err.name !== 'AbortError') checkSession();
+        });
+      }
       return p;
     };
     window.MuscatFetchTracker = tracker;

@@ -42,7 +42,15 @@ window.MuscatFetch = (function () {
         });
       },
       function () {
-        throw new Error('Could not reach the server. Check your connection and try again.');
+        // An expired Cloudflare Access session also lands here (#510): its
+        // redirect to the login page fails CORS, so no status arrives.
+        var session = window.MuscatSession;
+        var expired = session ? session.check() : Promise.resolve(false);
+        return expired.then(function (isExpired) {
+          throw new Error(isExpired
+            ? messageForStatus(401)
+            : 'Could not reach the server. Check your connection and try again.');
+        });
       }
     );
   }
