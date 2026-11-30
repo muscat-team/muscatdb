@@ -1299,6 +1299,14 @@ def index():
     return HTMLResponse(html)
 
 
+def _night_photometry_status(inst, date, target, telescopes, visibility):
+    if telescopes:
+        return phot.telescope_photometry_status(
+            inst, date, target, telescopes, lambda rid: visibility.hidden("photometry", inst, date, target, rid),
+        )
+    return phot.get_photometry_status(inst, date, target)
+
+
 def _get_datasets_for_normalized_target(
     db: str, normalized_name: str, denied: frozenset[str] = frozenset()
 ) -> tuple[list[dict], str]:
@@ -1366,6 +1374,7 @@ def _get_datasets_for_normalized_target(
             else:
                 object_notes[obj] = note
 
+    visibility = _product_visibility(denied)
     datasets = []
     for target in targets:
         if _normalize_target_name(target["object"], norm_overrides) != normalized_name:
@@ -1379,8 +1388,8 @@ def _get_datasets_for_normalized_target(
             if not instruments and date_to_inst.get(date):
                 instruments = {date_to_inst[date]: {}}
             for inst, stats in instruments.items():
-                status = phot.get_photometry_status(inst, date, obj_name)
-                phot_status = "full" if status == "full" else ("test" if status == "test" else "none")
+                telescopes = stats.get("telescopes", [])
+                phot_status = _night_photometry_status(inst, date, obj_name, telescopes, visibility)
 
                 fit_status = "full" if fit.has_fit_outputs(inst, date, obj_name) else "none"
 
@@ -1390,7 +1399,7 @@ def _get_datasets_for_normalized_target(
                     "object": obj_name,
                     "date": date,
                     "instrument": inst,
-                    "telescopes": stats.get("telescopes", []),
+                    "telescopes": telescopes,
                     "filters": stats.get("filters", target["filters"]),
                     "filter_chips": stats.get("filter_chips", target["filter_chips"]),
                     "airmass_min": stats.get("airmass_min", target["airmass_min"]),
@@ -1667,7 +1676,10 @@ def target_page(name: str = ""):
         cache_key = f"target:{norm_name}" + _denied_cache_suffix(denied)
         cached = _index_cache.get(cache_key)
         if cached is not None and cached[0] == key:
-            return HTMLResponse(cached[1])
+            # Workers can finish writing a lightcurve without changing the obslog.
+            visibility = _product_visibility(denied)
+            if all(_night_photometry_status(*night, visibility) == status for night, status in cached[2].items()):
+                return HTMLResponse(cached[1])
 
         datasets, last_updated = _get_datasets_for_normalized_target(db, norm_name, denied)
         target_tic_id = _target_tic_id(norm_name, datasets)
@@ -1696,7 +1708,11 @@ def target_page(name: str = ""):
             has_spectra_data=has_spectra_data,
         )
 
-        _index_cache[cache_key] = (key, html)
+        phot_statuses = {
+            (d["instrument"], d["date"], d["object"], tuple(d.get("telescopes", ()))): d["phot"]
+            for d in datasets
+        }
+        _index_cache[cache_key] = (key, html, phot_statuses)
         return HTMLResponse(html)
 
 

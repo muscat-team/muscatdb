@@ -1668,7 +1668,54 @@ def _aggregate_photometry_status(inst: str, date: str, target: str) -> str:
     return best
 
 
-def _calculate_photometry_status(target: str, rdir: Path, outputs: dict) -> str:
+def telescope_photometry_status(
+    inst: str, date: str, target: str, telescopes: Sequence[str], hidden: Callable[[str], bool],
+) -> str:
+    """Classify the visible reductions for an instrument/night across its observed LCO units."""
+    observed = {(tel[:3], f"{tel[3:6]}-{tel[6:]}") for tel in telescopes}
+    remaining = observed.copy()
+    has_test = False
+    runs, by_run = list_photometry_runs(inst, date, target)
+    for run in runs:
+        if hidden(run.run_id):
+            continue
+        key = run.run_id or None
+        products = by_run[key]
+        for site, telescope in tuple(remaining):
+            scoped = products
+            if len(products["scopes"]) > 1:
+                scoped = list_outputs(inst, date, target, site=site, telescope=telescope, run_id=key)
+            if not any(band.get("csv") for band in scoped["bands"].values()):
+                continue
+            product_site = scoped["site"] or run.site
+            product_tel = scoped["telescope"] or run.telescope
+            if product_tel.startswith("tel") and product_tel[3:].isdigit():
+                product_tel = _telescope_token_to_value(product_tel[3:], inst)
+            # Historical products can omit site or telescope. Credit them only
+            # when their available identifiers resolve to a single observed unit.
+            matches = {(s, t) for s, t in observed if (not product_site or s == product_site)
+                       and (not product_tel or t == product_tel)}
+            if matches != {(site, telescope)}:
+                continue
+            status = _calculate_photometry_status(
+                target, run_output_dir(inst, date, target, key), scoped, require_lightcurve=True,
+            )
+            if run.run_type == "test" and status == "full":
+                status = "test"
+            if status == "full":
+                remaining.remove((site, telescope))
+            elif status == "test":
+                has_test = True
+        if not remaining:
+            return "full"
+    if remaining != observed:
+        return "partial"
+    return "test" if has_test else "none"
+
+
+def _calculate_photometry_status(
+    target: str, rdir: Path, outputs: dict, *, require_lightcurve: bool = False,
+) -> str:
     """Classify one run's products as ``full``/``test``/``none`` from its
     ``list_outputs`` result (``outputs``) and its output directory (``rdir``)."""
     if not outputs.get("has_any"):
@@ -1691,11 +1738,13 @@ def _calculate_photometry_status(target: str, rdir: Path, outputs: dict) -> str:
                 csv_found = True
                 try:
                     with open(csv_path, errors="replace") as f:
-                        row_count = sum(1 for _ in f)
+                        row_count = sum(1 for line in f if line.strip())
                         if row_count > max_rows:
                             max_rows = row_count
                 except Exception:
                     logger.debug("failed to count photometry CSV rows in %s", csv_path, exc_info=True)
+    if require_lightcurve and max_rows < 2:  # Missing, empty or header-only CSV.
+        return "none"
     if csv_found and max_rows > 15:
         return "full"
 

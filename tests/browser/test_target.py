@@ -258,3 +258,47 @@ def test_narrowband_filters_stack_below_broadband_filters(page, live_server):
     lines = cell.inner_text().splitlines()
     assert lines[0].split() == ['g', 'r']
     assert sorted(lines[1:]) == ['Na_D', 'g_narrow']
+
+
+def test_night_needs_full_photometry_from_each_observed_telescope(page, live_server, tmp_path, monkeypatch):
+    import json
+    import sqlite3
+
+    from tests.browser.seed import LIGHTCURVE
+
+    with sqlite3.connect(live_server.db) as conn:
+        conn.execute(
+            "INSERT INTO summaries (object, obsdate, instrument, telescope, ccd, nframes, filter) "
+            "VALUES ('TOI-1000', '261003', 'sinistro', 'lsc1m009', 0, 50, 'ip')"
+        )
+
+    monkeypatch.setenv('MUSCAT_PROSE_DIR', str(tmp_path))
+    parent = tmp_path / 'sinistro/261003'
+    parent.mkdir(parents=True)
+    first = parent / 'TOI-1000_sinistro_lsc_tel05_ip_261003.csv'
+    first.write_text(LIGHTCURVE)
+    page.goto(URL)
+    phot = page.locator(f'{ROWS}[data-date="261003"] td').filter(has=page.locator('a[title="photometry"]'))
+    expect(phot).to_contain_text('N')
+    # Older site-only reductions cannot identify the second unit at lsc.
+    ambiguous = parent / 'TOI-1000_sinistro_lsc_ip_261003.csv'
+    ambiguous.write_text(LIGHTCURVE)
+    page.reload()
+    expect(phot).to_contain_text('N')
+    run = parent / '_runs/TOI-1000/tel09-test'
+    run.mkdir(parents=True)
+    (run / '_webrun_meta.json').write_text(json.dumps({'run_id': run.name, 'run_type': 'test'}))
+    (run / 'TOI-1000_sinistro_lsc_tel09_ip_261003.csv').write_text(LIGHTCURVE)
+    page.reload()
+    expect(phot).to_contain_text('N')
+    # A second full CSV in the same legacy directory completes the row.
+    second = parent / 'TOI-1000_sinistro_lsc_tel09_ip_261003.csv'
+    second.write_text('BJD_TDB,Flux\n')
+    page.reload()
+    expect(phot).to_contain_text('N')
+    second.write_text(LIGHTCURVE)
+    page.reload()
+    expect(phot).to_contain_text('Y')
+    second.unlink()
+    page.reload()
+    expect(phot).to_contain_text('N')

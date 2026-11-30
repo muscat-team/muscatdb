@@ -109,7 +109,7 @@
               {% if dataset.phot == 'full' %}
                 <span style="color: var(--green); font-weight: bold;" title="Full photometry exists">Y</span>
               {% else %}
-                <span style="color: var(--red);" title="No photometry or test-run only">N</span>
+                <span style="color: var(--red);" title="{% if dataset.telescopes %}Awaiting full photometry for one or more telescopes{% else %}No photometry or test-run only{% endif %}">N</span>
               {% endif %}
             </td>
             <td style="text-align:center;">
