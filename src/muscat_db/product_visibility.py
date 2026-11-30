@@ -238,6 +238,11 @@ class ProductVisibility:
         if not isinstance(entry, dict):
             return False
         kind = entry.get("kind")
+        if entry.get("staging_source") and (
+            kind == "upload" or (kind == "product" and entry.get("level") == "photometry" and not entry.get("run_id"))
+        ):
+            from muscat_db.staging_imports import production_input_visible
+            return production_input_visible(entry, self.username)
         if kind == "manual":
             return True
         if kind == "upload":

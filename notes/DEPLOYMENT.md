@@ -976,9 +976,18 @@ directory occupied 41 GiB. Review both the catalog and the product trees
 before opening the hostname. At cutover, stop staging and its previews and
 quiesce SQLite writers. Archive the database with any SQLite sidecars,
 obslog, prose, timer and harmonic trees under a private mode-0700 directory.
+A private cutover candidate was initialized on November 30 at
+`~/deploy/test/persistent-next/`. Its catalog passed SQLite quick_check after
+mirroring 20 identities and 12 groups. It contains no observations or jobs.
+Refresh grants again when switching the service.
+
 Initialize an empty staging catalog and fresh staging product directories at
 the configured paths. Preserve the archive until the maintainer retires it.
-Set `MUSCAT_STAGING_SOURCE_TIMER_DIR` to the read-only production timer tree
+Set `MUSCAT_STAGING_SOURCE_PROSE_DIR`, `MUSCAT_STAGING_SOURCE_TIMER_DIR`, and
+`MUSCAT_STAGING_SOURCE_TTV_DIR` to the read-only production prose, timer, and
+harmonic trees respectively. The prose tree supplies photometry runs and fit
+input provenance. Ephemeris imports the fits containing the measured times and
+can also import a selected harmonic result. Configure the timer tree
 to enable **Sync from production** on Transit Fit. The staging process needs
 read access to completed fits and write access to its own `MUSCAT_TIMER_DIR`.
 The import fingerprints the selected run's configuration, light curves,
@@ -1021,7 +1030,8 @@ staging grant check when running against the persistent catalog.
    deploy supplies the per-user ceiling of one, disables LCO submissions and
    displays the deployed revision in the navigation bar.
 3. Create a dedicated Cloudflare Access application for
-   `db-test.muscat-team.jp`, configure its allowed identities, and set its
+   `db-test.muscat-team.jp`, apply the same ordered policies and identity rules as production (including
+   requires and exclusions), and set its
    audience in staging's `MUSCAT_CF_AUD` along with `MUSCAT_CF_TEAM_DOMAIN`.
    Install `deploy/nginx-staging-access.conf` alongside the existing listeners,
    run `nginx -t`, then reload nginx. Point the staging hostname's tunnel

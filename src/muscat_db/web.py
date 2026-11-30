@@ -116,6 +116,7 @@ from muscat_db.auth import (
     is_same_origin as _is_same_origin,
     csrf_error as _csrf_error,
 )
+from muscat_db import staging_imports
 from muscat_db import transit_fit as fit
 from muscat_db import lc_upload
 from muscat_db.instruments import EXTERNAL_INSTRUMENT
@@ -800,11 +801,11 @@ def staging_observations(request: Request, target: str = Query(min_length=1)):
     user = _request_user(request)
     if not user:
         raise HTTPException(403)
-    return staging_access.production_observations(user, target)
+    return staging_imports.observations(user, target)
 
 
-def _staging_fit_user(request):
-    if not os.environ.get("MUSCAT_STAGING_SOURCE_DB") or not os.environ.get("MUSCAT_STAGING_SOURCE_TIMER_DIR"):
+def _staging_import_user(request, level="transit_fit"):
+    if not os.environ.get("MUSCAT_STAGING_SOURCE_DB") or not os.environ.get(staging_imports.SOURCE_DIR[level]):
         raise HTTPException(404)
     user = _request_user(request)
     if not user:
@@ -814,11 +815,9 @@ def _staging_fit_user(request):
 
 @app.get("/api/staging/transit-fits")
 def staging_transit_fits(request: Request, inst: str, date: str, target: str):
-    from muscat_db import staging_fits
-
-    user = _staging_fit_user(request)
+    user = _staging_import_user(request)
     try:
-        return staging_fits.available_fits(user, inst, date, target)
+        return staging_imports.available_products(user, inst, date, target)
     except (FileNotFoundError, ValueError):
         return []
 
@@ -826,16 +825,77 @@ def staging_transit_fits(request: Request, inst: str, date: str, target: str):
 @app.post("/api/staging/transit-fits")
 def import_staging_transit_fit(request: Request, inst: str = Body(), date: str = Body(),
                               target: str = Body(), run: str = Body()):
-    from muscat_db import staging_fits
-
-    user = _staging_fit_user(request)
+    user = _staging_import_user(request)
     try:
-        imported = staging_fits.import_fit(user, inst, date, target, run)
+        imported = staging_imports.import_product(user, inst, date, target, run)
     except FileNotFoundError:
         raise HTTPException(404, "Fit unavailable")
     except ValueError as exc:
         raise HTTPException(409, str(exc))
     return {"url": "/transit-fit?" + urlencode(dict(inst=inst, date=date, target=target, run=imported))}
+
+
+@app.get("/api/staging/photometry")
+def staging_photometry(request: Request, inst: str, date: str, target: str):
+    user = _staging_import_user(request, "photometry")
+    try:
+        return staging_imports.available_products(user, inst, date, target, "photometry")
+    except (ValueError, FileNotFoundError):
+        return []
+
+
+@app.post("/api/staging/photometry")
+def import_staging_photometry(request: Request, inst: str = Body(), date: str = Body(),
+                              target: str = Body(), run: str = Body()):
+    user = _staging_import_user(request, "photometry")
+    try:
+        imported = staging_imports.import_product(user, inst, date, target, run, "photometry")
+    except FileNotFoundError:
+        raise HTTPException(404, "Reduction unavailable")
+    except ValueError as exc:
+        raise HTTPException(409, str(exc))
+    return {"url": "/photometry?" + urlencode(dict(inst=inst, date=date, target=target, run=imported))}
+
+
+@app.get("/api/staging/ephemeris")
+def staging_ephemeris(request: Request, target: str):
+    user = _staging_import_user(request)
+    times = bool(staging_imports.timing_fits(user, target))
+    runs = []
+    if os.environ.get("MUSCAT_STAGING_SOURCE_TTV_DIR"):
+        try:
+            runs = staging_imports.available_products(user, "_", "_", target, "ttv_fit")
+        except FileNotFoundError:
+            pass
+    return {"timings": times, "runs": runs}
+
+
+@app.post("/api/staging/ephemeris")
+def import_staging_ephemeris(request: Request, targets: list[str] = Body(), run: str = Body("")):
+    user = _staging_import_user(request)
+    targets = list(dict.fromkeys(t.strip() for t in targets if t.strip()))
+    if not targets:
+        raise HTTPException(400, "Select a target")
+    try:
+        fits = [staging_imports.timing_fits(user, t) for t in targets]
+        if any(not rows for i, rows in enumerate(fits) if i or not run):
+            raise FileNotFoundError
+        selected = ""
+        if run:
+            _staging_import_user(request, "ttv_fit")
+            if run not in staging_imports.available_products(user, "_", "_", targets[0], "ttv_fit"):
+                raise FileNotFoundError
+        for rows in fits:
+            for args in rows:
+                staging_imports.import_product(user, *args)
+        if run:
+            selected = staging_imports.import_product(user, "_", "_", targets[0], run, "ttv_fit")
+    except FileNotFoundError:
+        raise HTTPException(404, "Timing data unavailable")
+    except ValueError as exc:
+        raise HTTPException(409, str(exc))
+    url = "/ephemeris?targets=" + ",".join(quote(t, safe="") for t in targets)
+    return {"url": url + ("&run=" + quote(selected, safe="") if selected else "")}
 
 
 @app.get("/healthz", include_in_schema=False)
@@ -869,6 +929,7 @@ def _static_url(name: str) -> str:
 
 
 jinja.globals["static_url"] = _static_url
+jinja.globals["staging_photometry_import"] = bool(os.environ.get("MUSCAT_STAGING_SOURCE_DB") and os.environ.get("MUSCAT_STAGING_SOURCE_PROSE_DIR"))
 jinja.globals["staging_fit_import"] = bool(os.environ.get("MUSCAT_STAGING_SOURCE_DB") and os.environ.get("MUSCAT_STAGING_SOURCE_TIMER_DIR"))
 jinja.globals["staging_commit"] = os.environ.get("MUSCAT_STAGING_COMMIT")
 
@@ -3063,6 +3124,7 @@ def photometry_page(inst: str = "", date: str = "", target: str = "", site: str 
     target_norm_name = _normalize_target_name(route_target, _get_norm_name_overrides(db)) if route_target else ""
     resp = _render(
         "photometry.html",
+        staging_raw_available=staging_imports.raw_inputs_available(inst, date, target, sel_run or "") if os.environ.get("MUSCAT_STAGING_SOURCE_DB") else None,
         instruments=list(INSTRUMENTS),
         sel_inst=inst, sel_date=date, sel_target=route_target,
         target_norm_name=target_norm_name,

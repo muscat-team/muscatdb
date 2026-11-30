@@ -4,6 +4,8 @@
 <script src="https://cdn.plot.ly/plotly-2.24.1.min.js"></script>
 
 <h1>Ephemeris</h1>
+{% if staging_fit_import %}{% with import_kind="ephemeris" %}{% include "staging_import.html" %}{% endwith %}{% endif %}
+
 
 <p class="page-lede">
   Analyze Transit Timing Variations (TTVs) across multiple instruments and dates. Click on any data point in the plot to navigate directly to the transit fit page it is based on.

@@ -207,3 +207,109 @@ def test_import_updated_fit_creates_new_copy_and_preserves_local_rerun(catalogs,
     page = client.get("/transit-fit", params={**params, "run": second.name}, headers=ann)
     assert page.status_code == 200
     assert str(second / "curve.csv") in page.text
+
+
+def test_photometry_and_ephemeris_imports_use_production_provenance(catalogs, monkeypatch, tmp_path):
+    from urllib.parse import parse_qs, urlsplit
+    from fastapi.testclient import TestClient
+    from muscat_db import photometry, product_record, staging_imports, web
+
+    prod, stage = catalogs
+    directories = {}
+    for engine in ("PROSE", "TIMER", "TTV"):
+        source, local = tmp_path / ("prod-" + engine), tmp_path / engine
+        source.mkdir()
+        local.mkdir()
+        directories[engine] = source, local
+        monkeypatch.setenv("MUSCAT_STAGING_SOURCE_" + engine + "_DIR", str(source))
+        monkeypatch.setenv("MUSCAT_" + engine + "_DIR", str(local))
+    monkeypatch.setenv("MUSCAT_PROXY_SECRET", "fixture-secret")
+    with database.get_conn(str(prod)) as conn:
+        conn.execute("UPDATE summaries SET object='TOI-1', nframes=1")
+        conn.execute("INSERT INTO users(username) VALUES ('bob')")
+        conn.execute("INSERT INTO group_grants(groupname,proposal_id) VALUES ('user:ann','P')")
+        conn.execute("INSERT INTO frames(instrument,obsdate,ccd,filename,object,proposal_id) VALUES "
+                     "('muscat3','261130',1,'one.fits','TOI-1','P')")
+        conn.commit()
+    staging_access.mirror()
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    (raw / "one.fits").touch()
+    monkeypatch.setattr(photometry, "raw_data_dir", lambda *args: raw)
+    night = directories["PROSE"][0] / "muscat3/261130"
+    night.mkdir(parents=True)
+    csv = "TOI-1_muscat3_g_261130.csv"
+    (night / csv).write_text("time,flux\n1,1\n")
+    (night / "TOI-1_muscat3_g_261130_ref.png").write_bytes(b"ref")
+    (night / "OTHER_muscat3_g_261130.csv").touch()
+    upstream = night / "_runs/TOI-1/up"
+    upstream.mkdir(parents=True)
+    product_record.write_record(upstream, product_record.build_record(
+        "photometry", author="observer", inputs=[{"kind": "upload", "target": "TOI-1"}],
+    ))
+    fit = directories["TIMER"][0] / "muscat3/261130/TOI-1/a"
+    (fit / "out").mkdir(parents=True)
+    (fit / "fit.yaml").write_text("data: {g: {file: curve.csv}}")
+    (fit / "sys.yaml").write_text("{}")
+    (fit / "meta.yaml").write_text("run_type: full")
+    (fit / "curve.csv").write_text("time,flux\n1,1")
+    (fit / "out/summary.csv").write_text("parameter,mean,sd\nt0_b,2460123.5,0.001\n")
+    (fit / "timer-fit.log").write_text("ref. time: 2460123\n")
+    (fit / "out/summary.csv").write_text("parameter,mean,sd\nt0[0],0.5,0.001\n")
+    unpinned = {"kind": "product", "level": "photometry", "instrument": "muscat3",
+                "obsdate": "261130", "target": "TOI-1", "run_id": "up"}
+    product_record.write_record(fit, product_record.build_record("transit_fit", author="observer", inputs=[unpinned]))
+    harmonic = directories["TTV"][0] / "TOI-1/_runs/test"
+    harmonic.mkdir(parents=True)
+    (harmonic / "samples.csv.gz").write_bytes(b"sample")
+    (harmonic / "data.csv").write_text("epoch,tc\n0,2460123.5")
+    product_record.write_record(harmonic, product_record.build_record("ttv_fit", author="observer", inputs=[
+        {**unpinned, "level": "transit_fit", "run_id": "a"}]))
+    kwargs = {"inst": "muscat3", "date": "261130", "target": "TOI-1"}
+    client = TestClient(web.app, client=("127.0.0.1", 32111))
+    ann = {"X-Forwarded-User": "ann", "X-MuSCAT-Proxy-Secret": "fixture-secret"}
+    bob = {**ann, "X-Forwarded-User": "bob"}
+
+    assert client.get("/api/staging/photometry", params=kwargs, headers=ann).json() == [""]
+    assert client.post("/api/staging/photometry", json={**kwargs, "run": ""}, headers=bob).status_code == 404
+    result = client.post("/api/staging/photometry", json={**kwargs, "run": ""}, headers=ann)
+    assert result.status_code == 200, result.text
+    run = parse_qs(urlsplit(result.json()["url"]).query)["run"][0]
+    imported = directories["PROSE"][1] / "muscat3/261130/_runs/TOI-1" / run
+    assert (imported / csv).read_bytes() == (night / csv).read_bytes()
+    assert (imported / "TOI-1_muscat3_g_261130_ref.png").read_bytes() == b"ref"
+    assert not (imported / "OTHER_muscat3_g_261130.csv").exists()
+    assert staging_imports.raw_inputs_available("muscat3", "261130", "TOI-1", run)
+    (raw / "one.fits").unlink()
+    assert not staging_imports.raw_inputs_available("muscat3", "261130", "TOI-1", run)
+    with database.get_conn(str(stage), readonly=True) as conn:
+        assert conn.execute("SELECT filename FROM frames").fetchall() == [("one.fits",)]
+
+    endpoint = "/api/staging/ephemeris"
+    assert client.get(endpoint, params={"target": "TOI-1"}, headers=ann).json() == {"timings": True, "runs": ["test"]}
+    assert client.get(endpoint, params={"target": "TOI-1"}, headers=bob).json() == {"timings": False, "runs": []}
+    payload = {"targets": ["TOI-1"], "run": "test"}
+    assert client.post(endpoint, json=payload, headers=bob).status_code == 404
+    synced = client.post(endpoint, json=payload, headers=ann)
+    assert synced.status_code == 200, synced.text
+    parsed = parse_qs(urlsplit(synced.json()["url"]).query)
+    assert parsed["targets"] == ["TOI-1"]
+    local_ttv = directories["TTV"][1] / "TOI-1/_runs" / parsed["run"][0]
+    assert (local_ttv / "data.csv").read_bytes() == (harmonic / "data.csv").read_bytes()
+    [local_fit] = (directories["TIMER"][1] / "muscat3/261130/TOI-1").iterdir()
+    assert (local_fit / "out/summary.csv").read_bytes() == (fit / "out/summary.csv").read_bytes()
+    entry, = product_record.read_record(local_fit)["inputs"]
+    assert entry["pinned"]["inputs"] == [{"kind": "upload", "target": "TOI-1", "staging_source": True}]
+    assert client.post(endpoint, json=payload, headers=ann).json() == synced.json()
+
+    from muscat_db import transit_fit
+    assert any(r["run_id"] == local_fit.name for r in transit_fit.orphan_fits(set()))
+    for name in ("_query_target_planets_nasa", "_query_target_planets_toi", "_query_target_planets_catalog"):
+        monkeypatch.setattr(web, name, lambda target: {})
+    monkeypatch.setattr(web, "_target_coordinates", lambda target: None)
+    monkeypatch.setattr(web, "_user_ephem_sheet_cfg", lambda *a, **kw: None)
+    info = client.get("/api/ephemeris/target-info", params={"target": "TOI-1"}, headers=ann)
+    assert info.status_code == 200, info.text
+    dataset, = info.json()["datasets"]
+    assert dataset["run_id"] == local_fit.name
+    assert web._get_run_fitted_params("muscat3", "261130", "TOI-1", local_fit.name)["b"]["tc"] == 2460123.5

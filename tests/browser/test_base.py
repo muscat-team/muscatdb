@@ -142,3 +142,35 @@ def test_import_production_fit_and_open_its_version(page, monkeypatch):
     page.get_by_role("button", name="Import and open").click()
     page.wait_for_url("**" + opened)
     assert requests == [{**params, "run": "second"}]
+
+
+@pytest.mark.parametrize("pipeline", ["photometry", "ephemeris"])
+def test_staging_product_selector_opens_requested_run(page, monkeypatch, pipeline):
+    from muscat_db import web
+
+    flag = "staging_photometry_import" if pipeline == "photometry" else "staging_fit_import"
+    monkeypatch.setitem(web.jinja.globals, flag, True)
+    api = "/api/staging/" + pipeline
+    payloads = []
+    opened = "/" + pipeline + "?run=selected"
+    page.route("**" + opened, lambda r: r.fulfill(content_type="text/html", body="<h1>Imported result</h1>"))
+    page.route("**/api/staging/observations?*", lambda r: r.fulfill(json=[
+        {"instrument": "muscat3", "obsdate": "261130", "object": "TOI-1"}]))
+    page.route("**" + api + "?*", lambda r: r.fulfill(
+        json=["r1"] if pipeline == "photometry" else {"timings": True, "runs": ["r1"]}))
+
+    def save(route):
+        payloads.append(route.request.post_data_json)
+        route.fulfill(json={"url": opened})
+
+    page.route("**" + api, save)
+    page.goto("/" + pipeline)
+    page.get_by_text("Sync from production", exact=True).click()
+    ephemeris = pipeline == "ephemeris"
+    page.locator("#production-fit-search input").fill("TOI-1, TOI-2" if ephemeris else "TOI-1")
+    page.get_by_role("button", name="Find timings" if ephemeris else "Find reductions").click()
+    page.locator("#production-fit-import select").select_option(label="TOI-1 · r1" if ephemeris else "muscat3 · 261130 · r1")
+    page.get_by_role("button", name="Import and open").click()
+    page.wait_for_url("**" + opened)
+    expected = {"targets": ["TOI-1", "TOI-2"]} if ephemeris else {"inst": "muscat3", "date": "261130", "target": "TOI-1"}
+    assert payloads == [{**expected, "run": "r1"}]

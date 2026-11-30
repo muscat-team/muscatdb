@@ -3157,7 +3157,11 @@ def _discover_orphan_fits(existing: set[str]) -> list[dict]:
 
                 for run_id, rdir in run_dirs:
                     out_dir = rdir / "out"
-                    if not out_dir.is_dir() or not sorted(out_dir.glob("*.png")):
+                    if not out_dir.is_dir():
+                        continue
+                    if not any(out_dir.glob("*.png")) and not (
+                        (rdir / "production-import.json").is_file() and (out_dir / "summary.csv").is_file()
+                    ):
                         continue
                     key = f"transit_fit:{inst}/{date}/{target}"
                     if run_id:
