@@ -52,6 +52,7 @@ def test_download_target_observations_csv(page):
     assert download.value.suggested_filename == "TOI1000-observations.csv"
     with download.value.path().open(newline="", encoding="utf-8") as stream:
         rows = list(csv.DictReader(stream))
+    assert {r["instrument"]: r["telescopes"] for r in rows} == {"muscat3": "", "sinistro": "lsc1m005"}
     assert sorted((r["date"], r["instrument"], r["photometry_run_status"]) for r in rows) == [
         ("261001", "muscat3", "full"), ("261003", "sinistro", "none"),
     ]
@@ -216,3 +217,25 @@ def test_exofop_unchecked_rows_have_reasons_and_are_not_counted_as_present(page)
     expect(page.locator('#exofop-obslog-status')).to_have_text(
         '1/3 reported in muscat-db, 1 missing, 1 unchecked.'
     )
+
+
+def test_observations_show_telescope_links_for_each_camera(page, live_server):
+    import sqlite3
+
+    with sqlite3.connect(live_server.db) as conn:
+        for camera, telescope in [('sinistro', 'lsc1m009'), ('sbig', 'elp0m414'), ('qhy600', 'ogg0m406')]:
+            conn.execute(
+                "INSERT INTO summaries (object, obsdate, instrument, telescope, ccd, nframes) "
+                "VALUES ('TOI-1000', '261003', ?, ?, 0, 3)", (camera, telescope)
+            )
+    page.goto(URL)
+    table = page.locator('#datasets-table')
+    expect(table.get_by_role('columnheader', name='Telescope', exact=True)).to_be_visible()
+    for camera, ids in [('sinistro', ['lsc1m005', 'lsc1m009']), ('sbig', ['elp0m414']), ('qhy600', ['ogg0m406'])]:
+        row = table.locator(f'tbody tr[data-inst="{camera}"]')
+        for telescope in ids:
+            expect(row.get_by_role('link', name=telescope)).to_be_visible()
+    table.locator('input[data-col="telescope"]').fill('ogg0m406')
+    expect(table.locator('tbody tr:visible')).to_have_count(1)
+    table.get_by_role('link', name='ogg0m406').click()
+    page.wait_for_url('**/photometry?inst=qhy600&date=261003&target=TOI-1000&site=ogg&telescope=0m4-06')

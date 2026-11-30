@@ -1323,7 +1323,7 @@ def _get_datasets_for_normalized_target(
     # Query per-(inst, date, object) stats from the obslog (summaries table)
     # and per-dataset notes from target_notes.
     placeholders = ",".join("?" for _ in matching_objects)
-    obs_stats: dict[tuple, dict] = {}
+    stats_by_night: dict[tuple[str, str], dict[str, dict]] = {}
     dataset_notes: dict[tuple, str] = {}
     object_notes: dict[str, str] = {}
     visible_clause, visible_params = _sql_not_denied(denied)
@@ -1334,15 +1334,17 @@ def _get_datasets_for_normalized_target(
                        GROUP_CONCAT(DISTINCT filter) AS filters,
                        MIN(NULLIF(airmass_min, 0))   AS airmass_min,
                        MAX(NULLIF(airmass_max, 0))   AS airmass_max,
-                       MAX(NULLIF(proposal_id, ''))  AS proposal_id
+                       MAX(NULLIF(proposal_id, ''))  AS proposal_id,
+                       GROUP_CONCAT(DISTINCT telescope) AS telescopes
                 FROM summaries
                 WHERE object IN ({placeholders}) AND {visible_clause}
-                GROUP BY instrument, obsdate, object""",
+                GROUP BY instrument, obsdate, object ORDER BY instrument""",
             [*matching_objects, *visible_params],
         )
         for row in cur.fetchall():
             raw_filters = sorted(f for f in (row[4] or "").split(",") if f)
-            obs_stats[(row[0], row[1], row[2])] = {
+            stats_by_night.setdefault((row[2], row[1]), {})[row[0]] = {
+                "telescopes": _summary_telescopes(row[0], row[8]),
                 "n_frames": row[3] or 0,
                 "filters": raw_filters,
                 "filter_chips": _normalize_filters(raw_filters),
@@ -1373,39 +1375,47 @@ def _get_datasets_for_normalized_target(
         date_to_inst = target["date_to_inst"]
 
         for date in target["dates"]:
-            inst = date_to_inst.get(date)
-            if not inst:
-                continue
+            instruments = stats_by_night.get((obj_name, date), {})
+            if not instruments and date_to_inst.get(date):
+                instruments = {date_to_inst[date]: {}}
+            for inst, stats in instruments.items():
+                status = phot.get_photometry_status(inst, date, obj_name)
+                phot_status = "full" if status == "full" else ("test" if status == "test" else "none")
 
-            status = phot.get_photometry_status(inst, date, obj_name)
-            phot_status = "full" if status == "full" else ("test" if status == "test" else "none")
+                fit_status = "full" if fit.has_fit_outputs(inst, date, obj_name) else "none"
 
-            fit_status = "full" if fit.has_fit_outputs(inst, date, obj_name) else "none"
-
-            stats = obs_stats.get((inst, date, obj_name), {})
-            note = dataset_notes.get((obj_name, date, inst),
-                                     object_notes.get(obj_name, ""))
-            dataset = {
-                "object": obj_name,
-                "date": date,
-                "instrument": inst,
-                "filters": stats.get("filters", target["filters"]),
-                "filter_chips": stats.get("filter_chips", target["filter_chips"]),
-                "airmass_min": stats.get("airmass_min", target["airmass_min"]),
-                "airmass_max": stats.get("airmass_max", target["airmass_max"]),
-                "n_frames": stats.get("n_frames", target["n_frames"]),
-                "ra": target["ra"],
-                "dec": target["declination"],
-                "phot": phot_status,
-                "fit": fit_status,
-                "note": note,
-                "proposal_id": stats.get("proposal_id", ""),
-            }
-            datasets.append(dataset)
+                note = dataset_notes.get((obj_name, date, inst),
+                                         object_notes.get(obj_name, ""))
+                dataset = {
+                    "object": obj_name,
+                    "date": date,
+                    "instrument": inst,
+                    "telescopes": stats.get("telescopes", []),
+                    "filters": stats.get("filters", target["filters"]),
+                    "filter_chips": stats.get("filter_chips", target["filter_chips"]),
+                    "airmass_min": stats.get("airmass_min", target["airmass_min"]),
+                    "airmass_max": stats.get("airmass_max", target["airmass_max"]),
+                    "n_frames": stats.get("n_frames", target["n_frames"]),
+                    "ra": target["ra"],
+                    "dec": target["declination"],
+                    "phot": phot_status,
+                    "fit": fit_status,
+                    "note": note,
+                    "proposal_id": stats.get("proposal_id", ""),
+                }
+                datasets.append(dataset)
 
     datasets.sort(key=lambda d: d["date"], reverse=True)
     last_updated = get_last_build_date(db)
     return datasets, last_updated
+
+
+def _summary_telescopes(inst: str, values: str | None) -> list[str]:
+    """Physical LCO identifiers stored in the visible summaries for a dataset."""
+    if inst not in phot.MULTISITE_INSTRUMENTS:
+        return []
+    prefix = _lco_telescope_filename_re(inst)
+    return sorted(t for t in (values or "").split(",") if prefix.fullmatch(t + "-"))
 
 
 def _target_night_summaries(
@@ -1433,11 +1443,7 @@ def _target_night_summaries(
             key = (obj, date)
             frames[key] = frames.get(key, 0) + (count or 0)
             filters.setdefault(key, set()).update(f for f in (bands or "").split(",") if f)
-            ids = []
-            if inst in phot.MULTISITE_INSTRUMENTS:
-                prefix = _lco_telescope_filename_re(inst)
-                ids = sorted(t for t in (telescopes or "").split(",") if prefix.fullmatch(t + "-"))
-            cameras.setdefault(key, {})[inst] = ids
+            cameras.setdefault(key, {})[inst] = _summary_telescopes(inst, telescopes)
     return frames, {key: sorted(values) for key, values in filters.items()}, cameras
 
 
@@ -2560,7 +2566,7 @@ def export_target_observations_csv(name: str):
     writer = csv.writer(buf)
     writer.writerow([
         "date", "object", "instrument", "proposal_id", "filters", "airmass_min",
-        "airmass_max", "n_frames", "photometry_run_status", "fit", "note",
+        "airmass_max", "n_frames", "photometry_run_status", "fit", "note", "telescopes",
     ])
     for row in datasets:
         writer.writerow(_spreadsheet_cell(value) for value in (
@@ -2569,6 +2575,7 @@ def export_target_observations_csv(name: str):
             *(f"{row[k]:.2f}" if row[k] is not None else "" for k in ("airmass_min", "airmass_max")),
             row["n_frames"],
             "test_run" if row["phot"] == "test" else row["phot"], row["fit"], row["note"],
+            ", ".join(row["telescopes"]),
         ))
     filename = quote(f"{target}-observations.csv", safe="")
     return Response(

@@ -33,7 +33,7 @@
     <summary>Photometric Observations ({{ datasets|length if datasets else 0 }})</summary>
     <div style="margin-top: 0.5rem;">
       <div class="search-bar">
-        <input id="dataset-search" type="text" placeholder="Search by date or instrument…" autocomplete="off">
+        <input id="dataset-search" type="text" placeholder="Search by date, instrument or telescope…" autocomplete="off">
         <span id="search-status" class="hint"></span>
         {% if datasets %}
         <a href="/api/targets/observations.csv?name={{ requested_name | urlencode }}" class="csv-btn" download title="Download all photometric observations for this target">CSV</a>
@@ -48,6 +48,7 @@
             <th data-sort-attr="date">Date</th>
             <th data-sort-attr="object">Object</th>
             <th data-sort-attr="inst">Instrument</th>
+            <th data-sort-attr="telescopes">Telescope</th>
             <th data-sort-attr="propid">PROPID</th>
             <th data-sort-attr="filters">Filters</th>
             <th data-sort-attr="airmassMax" data-sort-type="number">Airmass</th>
@@ -60,6 +61,7 @@
             <th><input type="text" data-col="date" placeholder="YYMMDD"></th>
             <th><input type="text" data-col="object" placeholder="e.g. V1298Tau-b…"></th>
             <th><input type="text" data-col="inst" placeholder="e.g. muscat, muscat2, …"></th>
+            <th><input type="text" data-col="telescope" placeholder="e.g. elp1m006"></th>
             <th><input type="text" data-col="propid" placeholder="e.g. KEY2026B-001"></th>
             <th><input type="text" data-col="filter" placeholder="e.g. g, r, i, z"></th>
             <th><input type="text" data-col="airmass" placeholder="e.g. &lt;1.5  1.1-2"></th>
@@ -74,6 +76,7 @@
           <tr data-date="{{ dataset.date }}"
               data-object="{{ dataset.object }}"
               data-inst="{{ dataset.instrument }}"
+              data-telescopes="{{ dataset.telescopes|join(',') }}"
               data-propid="{{ dataset.proposal_id }}"
               data-filters="{{ dataset.filters|join(',') }}"
               data-airmass-max="{{ dataset.airmass_max if dataset.airmass_max is not none else '' }}"
@@ -84,6 +87,11 @@
             <td class="mono"><a href="/{{ dataset.instrument }}/{{ dataset.date }}">{{ dataset.date }}</a></td>
             <td class="mono">{{ dataset.object }}</td>
             <td class="mono">{{ dataset.instrument }}</td>
+            <td class="mono">
+              {% for tel in dataset.telescopes %}
+                <a href="/photometry?inst={{ dataset.instrument }}&amp;date={{ dataset.date }}&amp;target={{ dataset.object | urlencode }}&amp;site={{ tel[:3] }}&amp;telescope={{ tel[3:6] }}-{{ tel[6:] }}">{{ tel }}</a>{% if not loop.last %}, {% endif %}
+              {% else %}—{% endfor %}
+            </td>
             <td class="mono">{{ dataset.proposal_id or '—' }}</td>
             <td>
               {% for c in dataset.filter_chips %}
@@ -178,6 +186,7 @@
             date:       { val: r => r.dataset.date,       build: makeText    },
             object:     { val: r => r.dataset.object,     build: makeText    },
             inst:       { val: r => r.dataset.inst,       build: makeToken   },
+            telescope:  { val: r => r.dataset.telescopes, build: makeText    },
             propid:     { val: r => r.dataset.propid,     build: makeText    },
             filter:     { val: r => r.dataset.filters,    build: makeText    },
             airmass:    { val: r => parseFloat(r.dataset.airmassMax), build: makeNumeric },
@@ -216,7 +225,7 @@
               if (q) {
                 const date = (r.dataset.date || '').toLowerCase();
                 const inst = (r.dataset.inst || '').toLowerCase();
-                ok = date.includes(q) || inst.includes(q);
+                ok = date.includes(q) || inst.includes(q) || r.dataset.telescopes.includes(q);
               }
               for (let i = 0; ok && i < colPreds.length; i++) ok = colPreds[i](r);
               r.style.display = ok ? '' : 'none';
