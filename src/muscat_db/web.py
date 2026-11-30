@@ -1275,10 +1275,14 @@ def index():
 
     # Per-date frame counts and filters for the Dates column's inline "(N)"
     # frame count and the #Frames filter (mirrors the Project Detail page).
-    frames_by_object_date, filters_by_object_date = _frames_and_filters_by_object_date(
+    frames_by_object_date, filters_by_object_date, cameras_by_night = _target_night_summaries(
         db, denied=denied
     )
     for t in targets:
+        t["date_cameras"] = {
+            d: cameras_by_night.get((t["object"], d), {t["date_to_inst"].get(d, ""): []})
+            for d in t["dates"]
+        }
         t["date_frames"] = {d: frames_by_object_date.get((t["object"], d), 0) for d in t["dates"]}
         t["date_filter_chips"] = {
             d: _normalize_filters(filters_by_object_date.get((t["object"], d), []))
@@ -1404,41 +1408,37 @@ def _get_datasets_for_normalized_target(
     return datasets, last_updated
 
 
-def _frames_and_filters_by_object_date(
+def _target_night_summaries(
     db: str, objects: list[str] | None = None, denied: frozenset[str] = frozenset()
-) -> tuple[dict[tuple[str, str], int], dict[tuple[str, str], list[str]]]:
-    """Batched per-(object, obsdate) frame counts and filter lists, for the
-    Dates column's per-dataset frame count and the #Frames filter (which
-    recomputes Ndataset/Filters from whatever dates currently pass) on both
-    the homepage and the Project Detail page.
-
-    Pass `objects` to scope the query to a specific set (e.g. one project's
-    members); omit it to fetch every (object, obsdate) in one query -- cheaper
-    than a large IN-list when nearly every object is wanted anyway, as on the
-    homepage.
-    """
-    frames_by_object_date: dict[tuple[str, str], int] = {}
-    filters_by_object_date: dict[tuple[str, str], list[str]] = {}
+):
+    """Visible frame totals, filters, and instrument/telescope labels per object and date."""
+    frames = {}
+    filters = {}
+    cameras = {}
     if objects is not None and not objects:
-        return frames_by_object_date, filters_by_object_date
+        return frames, filters, cameras
     visible_clause, params = _sql_not_denied(denied)
     query = (
-        "SELECT object, obsdate, SUM(nframes), GROUP_CONCAT(DISTINCT filter) "
+        "SELECT object, obsdate, instrument, SUM(nframes), GROUP_CONCAT(DISTINCT filter), "
+        "GROUP_CONCAT(DISTINCT telescope) "
         f"FROM summaries WHERE {visible_clause}"
     )
     if objects is not None:
         placeholders = ",".join("?" for _ in objects)
         query += f" AND object IN ({placeholders})"
         params = [*params, *objects]
-    query += " GROUP BY object, obsdate"
+    query += " GROUP BY object, obsdate, instrument ORDER BY object, obsdate, instrument"
     with get_conn(db) as conn:
-        cur = conn.execute(query, params)
-        for obj, obsdate, n, filters_csv in cur.fetchall():
-            frames_by_object_date[(obj, obsdate)] = n or 0
-            filters_by_object_date[(obj, obsdate)] = sorted(
-                f for f in (filters_csv or "").split(",") if f
-            )
-    return frames_by_object_date, filters_by_object_date
+        for obj, date, inst, count, bands, telescopes in conn.execute(query, params):
+            key = (obj, date)
+            frames[key] = frames.get(key, 0) + (count or 0)
+            filters.setdefault(key, set()).update(f for f in (bands or "").split(",") if f)
+            ids = []
+            if inst in phot.MULTISITE_INSTRUMENTS:
+                prefix = _lco_telescope_filename_re(inst)
+                ids = sorted(t for t in (telescopes or "").split(",") if prefix.fullmatch(t + "-"))
+            cameras.setdefault(key, {})[inst] = ids
+    return frames, {key: sorted(values) for key, values in filters.items()}, cameras
 
 
 def _project_target_rows(
@@ -1470,7 +1470,7 @@ def _project_target_rows(
     # every backing object, mirroring get_tags_for_targets' one-query/
     # fan-out-in-Python template.
     all_objects = sorted({m["object"] for members in groups.values() for m in members})
-    frames_by_object_date, filters_by_object_date = _frames_and_filters_by_object_date(
+    frames_by_object_date, filters_by_object_date, _ = _target_night_summaries(
         db, all_objects, denied=denied
     )
 
