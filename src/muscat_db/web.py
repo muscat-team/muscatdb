@@ -790,6 +790,19 @@ if not _mount_muscat2_quicklook(app, MUSCAT2_HTML_DIR):
     )
 
 
+@app.get("/api/staging/observations")
+def staging_observations(request: Request, target: str = Query(min_length=1)):
+    """Find visible production nights for the staging import selector."""
+    from muscat_db import staging_access
+
+    if not staging_access.configured():
+        raise HTTPException(404)
+    user = _request_user(request)
+    if not user:
+        raise HTTPException(403)
+    return staging_access.production_observations(user, target)
+
+
 @app.get("/healthz", include_in_schema=False)
 async def healthz():
     """Minimal public liveness probe; it deliberately exposes no app state.

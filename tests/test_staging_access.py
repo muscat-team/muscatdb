@@ -104,3 +104,30 @@ def test_http_preview_requires_authenticated_current_grants(catalogs, monkeypatc
         conn.execute("UPDATE db_meta SET value='0' WHERE key='staging_access_refreshed_at'")
         conn.commit()
     assert client.get("/whoami", headers=headers).status_code == 403
+
+
+def test_staging_observation_search_uses_live_production_grants(catalogs, monkeypatch):
+    from fastapi.testclient import TestClient
+    from muscat_db import web
+
+    prod, _ = catalogs
+    with database.get_conn(str(prod)) as conn:
+        conn.execute("UPDATE summaries SET object='TOI-1'")
+        conn.execute("INSERT INTO users(username) VALUES ('bob')")
+        conn.execute("INSERT INTO group_grants(groupname, proposal_id) VALUES ('user:ann','P')")
+        conn.commit()
+    staging_access.mirror()
+    monkeypatch.setenv("MUSCAT_PROXY_SECRET", "fixture-secret")
+    client = TestClient(web.app, client=("127.0.0.1", 32111))
+    def search(user):
+        headers = {"X-Forwarded-User": user, "X-MuSCAT-Proxy-Secret": "fixture-secret"}
+        return client.get("/api/staging/observations", params={"target": "toi-1"}, headers=headers)
+
+    assert search("ann").json() == [{"instrument": "muscat3", "obsdate": "261130", "object": "TOI-1"}]
+    assert search("bob").json() == []
+    with database.get_conn(str(prod)) as conn:
+        conn.execute("DELETE FROM group_grants WHERE proposal_id='P'")
+        conn.commit()
+    assert search("ann").json() == []
+    monkeypatch.delenv("MUSCAT_STAGING_SOURCE_DB")
+    assert search("ann").status_code == 404

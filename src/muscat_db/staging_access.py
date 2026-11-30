@@ -95,3 +95,21 @@ def remaining_access(user: str | None) -> float:
         return 0.0
     except (KeyError, TypeError, ValueError, sqlite3.Error, database.CatalogUnavailableError):
         return 0.0
+
+
+def production_observations(user: str, target: str) -> list[dict]:
+    """Look up nights using the identity and grants in one read-only source snapshot."""
+    source = Path(os.environ["MUSCAT_STAGING_SOURCE_DB"]).resolve(strict=True)
+    with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)) as prod:
+        prod.execute("BEGIN")
+        if not access_groups.is_active(prod) or not prod.execute(
+            "SELECT 1 FROM users WHERE username=?", (user,)
+        ).fetchone():
+            return []
+        visible, params = access_groups.load_access_conn(prod, user).sql_visible()
+        prod.row_factory = sqlite3.Row
+        return [dict(row) for row in prod.execute(
+            f"SELECT DISTINCT instrument, obsdate, object FROM summaries "
+            f"WHERE object = ? COLLATE NOCASE AND ({visible}) ORDER BY obsdate DESC, instrument, object",
+            (target.strip(), *params),
+        )]
