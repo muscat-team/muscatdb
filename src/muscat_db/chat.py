@@ -62,6 +62,7 @@ _BROADCAST_MENTION_RE = re.compile(r"(?<![\w@])@(?:all|everyone|channel)\b", re.
 # ----- live (in-memory) connection state -----------------------------------
 # Single-worker deployment: these live in one process. A multi-worker/multi-host
 # rollout would move presence + fan-out to the socket.io Redis manager.
+_staging_expiry: dict[str, asyncio.TimerHandle] = {}
 _users_by_sid: dict[str, str | None] = {}  # sid -> username (None = anonymous)
 _rate: dict[str, deque] = {}
 _LOOP: asyncio.AbstractEventLoop | None = None
@@ -325,6 +326,16 @@ async def connect(sid, environ):
     if user is None and authentication_required():
         logger.warning("rejected unauthenticated chat connection %s", sid)
         raise SocketRefusedError("authentication required")
+    from muscat_db import staging_access
+
+    if staging_access.configured():
+        lifetime = await asyncio.to_thread(staging_access.remaining_access, user)
+        if not lifetime:
+            raise SocketRefusedError("Staging requires a current production grant mirror and account")
+        # A live socket must reauthenticate even if the grant refresh cron stops.
+        _staging_expiry[sid] = asyncio.get_running_loop().call_later(
+            lifetime, lambda: sio.start_background_task(sio.disconnect, sid)
+        )
     scoped = _user_is_scoped(user)
     await sio.save_session(sid, {"user": user, "scoped": scoped})
     _users_by_sid[sid] = user
@@ -362,6 +373,9 @@ async def connect(sid, environ):
 
 @sio.event
 async def disconnect(sid):
+    expiry = _staging_expiry.pop(sid, None)
+    if expiry:
+        expiry.cancel()
     _users_by_sid.pop(sid, None)
     _rooms_by_sid.pop(sid, None)
     # Only the anonymous budget goes; a user's outlives the socket on purpose.

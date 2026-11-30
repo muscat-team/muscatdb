@@ -1607,6 +1607,22 @@ def access_scope(
         )
 
 
+@access_app.command("init-staging")
+def init_staging_access():
+    """Create a new empty private catalog at MUSCAT_DB_PATH for persistent staging."""
+    from muscat_db.staging_access import initialize
+
+    initialize()
+
+
+@access_app.command("mirror-staging")
+def mirror_staging_access():
+    """Refresh staging identities and grants from MUSCAT_STAGING_SOURCE_DB."""
+    from muscat_db.staging_access import mirror
+
+    mirror()
+
+
 @access_app.command("limit")
 def access_limit(
     username: str = typer.Argument(..., help="nginx username"),

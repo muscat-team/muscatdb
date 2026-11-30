@@ -323,6 +323,7 @@ ENV_VARS: tuple[EnvVar, ...] = (
         "connection is opened and no NOTIFY is ever issued.",
     ),
     EnvVar("MUSCAT_MAX_FULL_JOBS", "1", "Concurrent full runs allowed per pipeline across all processes sharing the database; 0 disables full runs (use on a staging instance so it cannot compete with production); empty or malformed values use 1"),
+    EnvVar("MUSCAT_STAGING_SOURCE_DB", None, "Read-only production catalog for persistent staging. Requires a production grant mirror refreshed within one hour."),
     EnvVar("MUSCAT_STAGING_COMMIT", None, "Deployed staging revision set by pull-deploy. Labels the GUI and enforces the site running limit as a ceiling for account overrides."),
     EnvVar("MUSCAT_MAX_TEST_JOBS", "4", "Concurrent test runs allowed per pipeline (full runs use durable slots)"),
     EnvVar("MUSCAT_USER_MAX_RUNNING", "1", "Full jobs one user may run at once, across photometry, transit fit and TTV fit; a launch over it is queued. 0 means unlimited. Per-user override: `muscat-db access limit`"),

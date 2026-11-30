@@ -973,7 +973,36 @@ visible instead of silent.
 The November 30 snapshot review found 20 user rows, 12 groups, 68,495
 observation summaries and 74 terminal jobs in staging. Its prose output
 directory occupied 41 GiB. Review both the catalog and the product trees
-before opening the hostname. Private branch previews also use these paths.
+before opening the hostname. At cutover, stop staging and its previews and
+quiesce SQLite writers. Archive the database with any SQLite sidecars,
+obslog, prose, timer and harmonic trees under a private mode-0700 directory.
+Initialize an empty staging catalog and fresh staging product directories at
+the configured paths. Preserve the archive until the maintainer retires it.
+Set `MUSCAT_STAGING_SOURCE_DB` in staging to the production catalog and
+`MUSCAT_DB_PATH` to the desired new staging file. Run
+`uv run muscat-db access init-staging` once while the destination is absent, then run
+`uv run muscat-db access mirror-staging` from the staging checkout at cutover
+and every minute from cron. It copies account identities and grants. Staging
+rejects protected requests after one hour without a successful refresh.
+
+The default preview uses a dedicated nginx Basic Auth listener on 127.0.0.1:8887
+and the worktree backend on 127.0.0.1:8888. Install the following from the
+deploy checkout as root. The raw secret must be readable by the account
+running the preview. Use that account's name for `preview_user`.
+
+```bash
+umask 077
+openssl rand -hex 32 > /etc/muscat-db/preview-proxy-secret
+chown "$preview_user" /etc/muscat-db/preview-proxy-secret
+sed 's/.*/proxy_set_header X-MuSCAT-Proxy-Secret "&";/' /etc/muscat-db/preview-proxy-secret > /etc/nginx/muscat-db-preview-secret.conf
+sed -e 's/127\.0\.0\.1:8002/127.0.0.1:8887/g' -e 's/127\.0\.0\.1:8003/127.0.0.1:8888/g' -e 's/muscat-db-proxy-secret.conf/muscat-db-preview-secret.conf/' -e '/proxy_set_header X-Forwarded-User/a\        proxy_set_header Authorization "";' deploy/nginx-staging.conf > /etc/nginx/sites-available/muscat-db-preview
+ln -s /etc/nginx/sites-available/muscat-db-preview /etc/nginx/sites-enabled/
+nginx -t && systemctl reload nginx
+```
+
+Tunnel SSH to port 8887. For another worktree, provision a separate port pair.
+Stop old preview processes before cutover and use worktrees containing the
+staging grant check when running against the persistent catalog.
 
 1. In the nightly production cron above, retain the existing command through
    `bash deploy/nightly.sh run` and remove the trailing staging backup and

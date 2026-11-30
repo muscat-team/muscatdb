@@ -62,6 +62,7 @@ class _Host:
         _git("init", "-q", cwd=self.dev_checkout)
         self.worktree.mkdir(parents=True)
         _git("init", "-q", cwd=self.worktree)
+        _git("-c", "user.email=test@example.org", "-c", "user.name=Test", "commit", "--allow-empty", "-m", "preview", cwd=self.worktree)
         (self.worktree / ".gitignore").write_text(".env\n")
         (self.worktree / "src" / "muscat_db").mkdir(parents=True)
         (self.worktree / "src" / "muscat_db" / "__init__.py").write_text("")
@@ -108,7 +109,10 @@ def test_staging_paths_pass_the_guard(host):
     env_text = (host.worktree / ".env").read_text()
     assert f"MUSCAT_DB_PATH={host.staging}/muscat_test.db" in env_text
     assert f"MUSCAT_OBSLOG_DIR={host.staging}/obslog" in env_text
-    assert host.tmux_log.exists()
+    assert "MUSCAT_REQUIRE_AUTH=0" not in env_text
+    assert "MUSCAT_REQUIRE_AUTH=1" in env_text
+    assert "MUSCAT_STAGING_COMMIT=" in env_text
+    assert "serve" in host.tmux_log.read_text() and "--nginx" in host.tmux_log.read_text()
 
 
 def test_obslog_symlinked_to_production_is_refused(host):

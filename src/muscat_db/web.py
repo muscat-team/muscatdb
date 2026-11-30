@@ -659,6 +659,10 @@ async def _nginx_auth_middleware(request: Request, call_next):
             "(proxy address or shared secret did not validate)",
             forwarded, client_host,
         )
+    from muscat_db import staging_access
+
+    if staging_access.configured() and not await asyncio.to_thread(staging_access.remaining_access, user):
+        return JSONResponse({"error": "Staging requires a current production grant mirror and account"}, status_code=403)
     request.state.user = user
     request.state.auth_method = (
         None if not user else ("cloudflare" if is_email_identity(forwarded) else "basic")

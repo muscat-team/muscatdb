@@ -30,6 +30,8 @@ Only the ``muscat-db access`` CLI writes access rules; no HTTP route does.
 from __future__ import annotations
 
 import logging
+import os
+import json
 import sqlite3
 from collections.abc import Callable, Iterable
 
@@ -115,7 +117,14 @@ def _group_denied(db_path: str, username: str | None) -> frozenset[str]:
     allowed = frozenset(g.proposal_id.upper() for g in grants.grants if g.is_proposal_only)
     rules = tuple(g for g in grants.grants if not g.is_proposal_only)
     with get_conn(db_path) as conn:
-        denied = (_observed_ids(conn) | {""}) - allowed
+        observed = _observed_ids(conn)
+        if os.environ.get("MUSCAT_STAGING_SOURCE_DB"):
+            # A clean staging catalog can lack a proposal present in an imported
+            # product's provenance. Keep production's proposal universe in scope.
+            row = conn.execute("SELECT value FROM db_meta WHERE key='staging_production_proposals'").fetchone()
+            if row:
+                observed = observed.union(json.loads(row[0]))
+        denied = (observed | {""}) - allowed
     return ScopedDenied(denied, allowed, rules)
 
 
