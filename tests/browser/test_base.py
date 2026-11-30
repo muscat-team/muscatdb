@@ -115,3 +115,30 @@ def test_keyboard_can_open_and_cancel_a_modal_on_a_narrow_viewport(page):
     expect(page.locator("#create-project-name")).to_be_focused()
     page.keyboard.press("Escape")
     expect(page.locator("#create-project-overlay")).not_to_be_visible()
+
+
+def test_import_production_fit_and_open_its_version(page, monkeypatch):
+    from muscat_db import web
+
+    monkeypatch.setitem(web.jinja.globals, "staging_fit_import", True)
+    params = {"inst": "muscat3", "date": "261130", "target": "TOI-1"}
+    opened = "/transit-fit?inst=muscat3&date=261130&target=TOI-1&run=production-123"
+    page.route("**/api/staging/observations?*", lambda r: r.fulfill(
+        json=[{"instrument": "muscat3", "obsdate": "261130", "object": "TOI-1"}]))
+    page.route("**/api/staging/transit-fits?*", lambda r: r.fulfill(json=["first", "second"]))
+    requests = []
+
+    def import_fit(route):
+        requests.append(route.request.post_data_json)
+        route.fulfill(json={"url": opened})
+
+    page.route("**" + opened, lambda r: r.fulfill(content_type="text/html", body="<h1>Imported fit</h1>"))
+    page.route("**/api/staging/transit-fits", import_fit)
+    page.goto("/transit-fit")
+    page.get_by_text("Sync from production", exact=True).click()
+    page.get_by_label("Production target").fill("TOI-1")
+    page.get_by_role("button", name="Find fits").click()
+    page.get_by_label("Production fit").select_option(label="muscat3 · 261130 · second")
+    page.get_by_role("button", name="Import and open").click()
+    page.wait_for_url("**" + opened)
+    assert requests == [{**params, "run": "second"}]

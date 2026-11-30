@@ -131,3 +131,79 @@ def test_staging_observation_search_uses_live_production_grants(catalogs, monkey
     assert search("ann").json() == []
     monkeypatch.delenv("MUSCAT_STAGING_SOURCE_DB")
     assert search("ann").status_code == 404
+
+
+def test_import_updated_fit_creates_new_copy_and_preserves_local_rerun(catalogs, monkeypatch, tmp_path):
+    from fastapi.testclient import TestClient
+    from urllib.parse import parse_qs, urlsplit
+    from muscat_db import product_record, web
+
+    prod, stage = catalogs
+    timer = tmp_path / "production-timer"
+    local = tmp_path / "stage-timer"
+    local.mkdir()
+    monkeypatch.setenv("MUSCAT_STAGING_SOURCE_TIMER_DIR", str(timer))
+    monkeypatch.setenv("MUSCAT_TIMER_DIR", str(local))
+    monkeypatch.setenv("MUSCAT_PROXY_SECRET", "fixture-secret")
+    target_dir = timer / "muscat3/261130/TOI-1"
+    source = target_dir / "first"
+    out = source / "out"
+    out.mkdir(parents=True)
+    (source / "fit.yaml").write_text("data: {g: {file: curve.csv}}")
+    (source / "sys.yaml").write_text("{}")
+    (source / "curve.csv").write_text("time,flux\n1,1")
+    (out / "summary.csv").write_text("parameter,mean\nk,0.1\n")
+    product_record.write_record(source, product_record.build_record(
+        "transit_fit", author="observer", inputs=[{"kind": "frames", "resolved": True,
+        "instrument": "muscat3", "obsdate": "261130", "target": "TOI-1", "proposal_ids": ["P"]}],
+    ))
+    with database.get_conn(str(prod)) as conn:
+        conn.execute("UPDATE summaries SET object='TOI-1', nframes=10")
+        conn.execute("INSERT INTO users(username) VALUES ('bob')")
+        conn.execute("INSERT INTO group_grants(groupname,proposal_id) VALUES ('user:ann','P')")
+        conn.commit()
+    staging_access.mirror()
+    client = TestClient(web.app, client=("127.0.0.1", 32111))
+    ann = {"X-Forwarded-User": "ann", "X-MuSCAT-Proxy-Secret": "fixture-secret"}
+    bob = {**ann, "X-Forwarded-User": "bob"}
+    params = {"inst": "muscat3", "date": "261130", "target": "TOI-1"}
+    api = "/api/staging/transit-fits"
+    assert client.get(api, params=params, headers=bob).json() == []
+    assert client.get(api, params=params, headers=ann).json() == ["first"]
+    assert client.post(api, json={**params, "run": "first"}, headers=bob).status_code == 404
+
+    def sync():
+        result = client.post(api, json={**params, "run": "first"}, headers=ann)
+        assert result.status_code == 200, result.text
+        url = result.json()["url"]
+        return local / "muscat3/261130/TOI-1" / parse_qs(urlsplit(url).query)["run"][0]
+
+    first = sync()
+    assert sync() == first
+    (first / "out/summary.csv").write_text("local rerun")
+    (source / "curve.csv").write_text("time,flux\n1,0.98")
+    second = sync()
+    assert second != first
+    assert (second / "curve.csv").read_bytes() == (source / "curve.csv").read_bytes()
+    assert (first / "curve.csv").read_text() == "time,flux\n1,1"
+    assert (first / "out/summary.csv").read_text() == "local rerun"
+    assert (second / "out/summary.csv").read_bytes() == (out / "summary.csv").read_bytes()
+    assert sync() == second
+    with database.get_conn(str(stage), readonly=True) as conn:
+        assert conn.execute("SELECT count(*) FROM summaries WHERE object='TOI-1'").fetchone() == (1,)
+    from muscat_db import transit_fit
+    selected = [str(second / "curve.csv")]
+    assert second / "curve.csv" in transit_fit.fit_curve_candidates("muscat3", "261130", "TOI-1", selected)
+    derived = local / "new-local-fit"
+    derived.mkdir()
+    transit_fit._write_fit_product(derived, "muscat3", "261130", "TOI-1", [second / "curve.csv"], {}, False, "ann")
+    entry, = product_record.read_record(derived)["inputs"]
+    assert (entry["level"], entry["run_id"]) == ("transit_fit", second.name)
+    assert entry["pinned"]["inputs"][0]["proposal_ids"] == ["P"]
+    file_url = f"/api/transit-fit/file/muscat3/261130/TOI-1/run/{second.name}/summary.csv"
+    assert client.get(file_url, headers=bob).status_code == 404
+    assert client.get(file_url, headers=ann).status_code == 200
+    monkeypatch.setattr(transit_fit, "get_target_parameters", lambda target: {})
+    page = client.get("/transit-fit", params={**params, "run": second.name}, headers=ann)
+    assert page.status_code == 200
+    assert str(second / "curve.csv") in page.text

@@ -978,6 +978,13 @@ quiesce SQLite writers. Archive the database with any SQLite sidecars,
 obslog, prose, timer and harmonic trees under a private mode-0700 directory.
 Initialize an empty staging catalog and fresh staging product directories at
 the configured paths. Preserve the archive until the maintainer retires it.
+Set `MUSCAT_STAGING_SOURCE_TIMER_DIR` to the read-only production timer tree
+to enable **Sync from production** on Transit Fit. The staging process needs
+read access to completed fits and write access to its own `MUSCAT_TIMER_DIR`.
+The import fingerprints the selected run's configuration, light curves,
+provenance and output files. A change to any of these creates a new staging
+run. An unchanged source reopens the existing staging copy.
+
 Set `MUSCAT_STAGING_SOURCE_DB` in staging to the production catalog and
 `MUSCAT_DB_PATH` to the desired new staging file. Run
 `uv run muscat-db access init-staging` once while the destination is absent, then run

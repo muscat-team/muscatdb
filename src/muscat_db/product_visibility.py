@@ -172,7 +172,7 @@ class ProductVisibility:
         record = product_record.read_record(rdir)
         if record is None or record.get("level") != level:
             return True
-        return not self._record_visible(record, depth)
+        return not self.record_visible(record, depth)
 
     def job_hidden(self, level: str, inst: str, date: str, target: str, run_id: str) -> bool:
         """Like :meth:`hidden`, for a row of the job table.
@@ -207,7 +207,7 @@ class ProductVisibility:
             return self.nights.hidden(inst, date, target)
         return not (owner and owner.strip().casefold() == self.username)
 
-    def _record_visible(self, record: dict, depth: int) -> bool:
+    def record_visible(self, record: dict, depth: int = 0) -> bool:
         made_by = product_record.maker(record).casefold()
         if made_by and made_by == self.username:
             return True

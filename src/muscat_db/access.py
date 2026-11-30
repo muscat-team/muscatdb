@@ -195,7 +195,7 @@ class NightVisibility:
         """``(object, visible)`` per summary on one night."""
         key = (instrument, obsdate)
         if key not in self._rows:
-            with get_conn(self.db_path) as conn:
+            with get_conn(self.db_path, readonly=True) as conn:
                 rows = conn.execute(
                     "SELECT object, proposal_id FROM summaries "
                     "WHERE instrument = ? AND obsdate = ?",
@@ -254,7 +254,7 @@ class NightVisibility:
         if not self.denied:
             return True
         if self._target_rows is None:
-            with get_conn(self.db_path) as conn:
+            with get_conn(self.db_path, readonly=True) as conn:
                 self._target_rows = conn.execute(
                     "SELECT object, proposal_id, instrument, obsdate FROM summaries"
                 ).fetchall()
@@ -265,7 +265,7 @@ class NightVisibility:
         if not matched and key:
             # An alias of an observed, restricted target must not fall through
             # to the rule for names that have never been observed.
-            with get_conn(self.db_path) as conn:
+            with get_conn(self.db_path, readonly=True) as conn:
                 keys = target_keys.object_key_map(conn)
             matched = [r for r in rows if keys.get(r[0]) == key]
         if not matched and self.normalize is not None:
@@ -275,7 +275,7 @@ class NightVisibility:
             if not key:
                 return False
             if username:
-                with get_conn(self.db_path) as conn:
+                with get_conn(self.db_path, readonly=True) as conn:
                     if access_groups.is_active(conn) and access_groups.in_team(conn, username):
                         return True
             # With no observation there is no proposal, instrument or date

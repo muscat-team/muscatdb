@@ -803,6 +803,41 @@ def staging_observations(request: Request, target: str = Query(min_length=1)):
     return staging_access.production_observations(user, target)
 
 
+def _staging_fit_user(request):
+    if not os.environ.get("MUSCAT_STAGING_SOURCE_DB") or not os.environ.get("MUSCAT_STAGING_SOURCE_TIMER_DIR"):
+        raise HTTPException(404)
+    user = _request_user(request)
+    if not user:
+        raise HTTPException(403)
+    return user
+
+
+@app.get("/api/staging/transit-fits")
+def staging_transit_fits(request: Request, inst: str, date: str, target: str):
+    from muscat_db import staging_fits
+
+    user = _staging_fit_user(request)
+    try:
+        return staging_fits.available_fits(user, inst, date, target)
+    except (FileNotFoundError, ValueError):
+        return []
+
+
+@app.post("/api/staging/transit-fits")
+def import_staging_transit_fit(request: Request, inst: str = Body(), date: str = Body(),
+                              target: str = Body(), run: str = Body()):
+    from muscat_db import staging_fits
+
+    user = _staging_fit_user(request)
+    try:
+        imported = staging_fits.import_fit(user, inst, date, target, run)
+    except FileNotFoundError:
+        raise HTTPException(404, "Fit unavailable")
+    except ValueError as exc:
+        raise HTTPException(409, str(exc))
+    return {"url": "/transit-fit?" + urlencode(dict(inst=inst, date=date, target=target, run=imported))}
+
+
 @app.get("/healthz", include_in_schema=False)
 async def healthz():
     """Minimal public liveness probe; it deliberately exposes no app state.
@@ -834,6 +869,7 @@ def _static_url(name: str) -> str:
 
 
 jinja.globals["static_url"] = _static_url
+jinja.globals["staging_fit_import"] = bool(os.environ.get("MUSCAT_STAGING_SOURCE_DB") and os.environ.get("MUSCAT_STAGING_SOURCE_TIMER_DIR"))
 jinja.globals["staging_commit"] = os.environ.get("MUSCAT_STAGING_COMMIT")
 
 
@@ -965,6 +1001,12 @@ def _launch_response(result: dict) -> JSONResponse:
     return JSONResponse(result, status_code=429 if result.get("limit_exceeded") else 400)
 
 
+def _fit_curve_hidden(products, inst, date, target, curve):
+    if curve in fit.imported_fit_curves(inst, date, target, curve.parent.name):
+        return products.hidden("transit_fit", inst, date, target, curve.parent.name)
+    return products.hidden("photometry", inst, date, target, _photometry_run_of_csv(curve))
+
+
 def _restrict_csv_selection(inst: str, date: str, target: str, selected: list | None) -> list | None:
     """The light curves a transit fit may read: *selected* (all when None)
     minus those from photometry runs the viewer may not see. Without this a
@@ -976,9 +1018,9 @@ def _restrict_csv_selection(inst: str, date: str, target: str, selected: list | 
     products = _product_visibility(denied)
     chosen = None if selected is None else {str(p) for p in selected}
     return [
-        str(c) for c in fit.get_csv_lightcurves(inst, date, target)
+        str(c) for c in fit.fit_curve_candidates(inst, date, target, selected)
         if (chosen is None or str(c) in chosen)
-        and not products.hidden("photometry", inst, date, target, _photometry_run_of_csv(c))
+        and not _fit_curve_hidden(products, inst, date, target, c)
     ]
 
 
@@ -3153,8 +3195,9 @@ def transit_fit_page(inst: str = "", date: str = "", target: str = "", site: str
         import datetime
         rows = []
         products = _product_visibility(denied)
-        for c in fit.get_csv_lightcurves(inst, date, target):
-            if denied and products.hidden("photometry", inst, date, target, _photometry_run_of_csv(c)):
+        curves = fit.imported_fit_curves(inst, date, target, run)
+        for c in curves or fit.get_csv_lightcurves(inst, date, target):
+            if denied and _fit_curve_hidden(products, inst, date, target, c):
                 continue
             try:
                 mtime = c.stat().st_mtime
