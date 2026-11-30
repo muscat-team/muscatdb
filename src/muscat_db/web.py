@@ -817,6 +817,7 @@ def _static_url(name: str) -> str:
 
 
 jinja.globals["static_url"] = _static_url
+jinja.globals["staging_commit"] = os.environ.get("MUSCAT_STAGING_COMMIT")
 
 
 def _is_static_site() -> bool:

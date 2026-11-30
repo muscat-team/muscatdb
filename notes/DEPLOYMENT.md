@@ -968,6 +968,30 @@ startup log (`[startup] env config:`) now prints the resolved value whenever
 a variable is using its in-code default, so an unpinned shared-input path is
 visible instead of silent.
 
+### Persistent staging cutover (#482, pending)
+
+The November 30 snapshot review found 20 user rows, 12 groups, 68,495
+observation summaries and 74 terminal jobs in staging. Its prose output
+directory occupied 41 GiB. Review both the catalog and the product trees
+before opening the hostname. Private branch previews also use these paths.
+
+1. In the nightly production cron above, retain the existing command through
+   `bash deploy/nightly.sh run` and remove the trailing staging backup and
+   staging scan. Keep the production freshness check and the other ingestion
+   and backup schedules. Confirm the next nightly build produces its regular
+   backup and preserves a staging-only result.
+2. Once staging holds only approved data and its job queue is verified, set
+   `MUSCAT_MAX_FULL_JOBS=1` in the staging checkout's `.env`. The test-branch
+   deploy supplies the per-user ceiling of one, disables LCO submissions and
+   displays the deployed revision in the navigation bar.
+3. Create a dedicated Cloudflare Access application for
+   `db-test.muscat-team.jp`, configure its allowed identities, and set its
+   audience in staging's `MUSCAT_CF_AUD` along with `MUSCAT_CF_TEAM_DOMAIN`.
+   Install `deploy/nginx-staging-access.conf` alongside the existing listeners,
+   run `nginx -t`, then reload nginx. Point the staging hostname's tunnel
+   ingress to `http://127.0.0.1:8011`. Verify an authorized staging identity
+   can sign in and the staging validator rejects a production-audience token.
+
 ### Engine checkouts
 
 Each pipeline engine must track its owner's repository. Forks exist, so a checkout

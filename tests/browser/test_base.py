@@ -10,6 +10,18 @@ def _theme(page) -> str:
     return page.evaluate("document.documentElement.getAttribute('data-theme')")
 
 
+def test_staging_brand_shows_the_deployed_revision_across_navigation(page, monkeypatch):
+    from muscat_db import web
+
+    monkeypatch.setitem(web.jinja.globals, "staging_commit", "123abcd")
+    page.goto("/jobs")
+    brand = page.locator("nav .brand")
+    expect(brand).to_contain_text("Staging 123abcd")
+    brand.click()
+    page.wait_for_url("**/")
+    expect(brand).to_contain_text("Staging 123abcd")
+
+
 def test_theme_toggle_persists_across_pages(page):
     page.goto("/targets")
     assert _theme(page) == "light"

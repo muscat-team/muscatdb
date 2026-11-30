@@ -162,6 +162,17 @@ def test_noop_when_local_matches_remote(deploy_env):
     assert not deploy_env["tmux_marker"].exists()
 
 
+def test_staging_launch_labels_revision_and_preserves_operator_full_job_setting(deploy_env):
+    with _healthy_server() as port:
+        result = _run(deploy_env, branch="test", port=str(port), env_extra={"PULL_DEPLOY_REEXECED": "1"})
+    assert result.returncode == 0, result.stderr
+    launch = deploy_env["tmux_marker"].read_text()
+    assert f"MUSCAT_STAGING_COMMIT={_head_sha(deploy_env['checkout'])[:7]}" in launch
+    assert "MUSCAT_USER_MAX_RUNNING=1" in launch
+    assert "MUSCAT_LCO_ALLOW_SUBMIT=0" in launch
+    assert "MUSCAT_MAX_FULL_JOBS=" not in launch
+
+
 def test_deploys_and_relaunches_on_new_remote_commit(deploy_env):
     (deploy_env["seed"] / "app.txt").write_text("v2\n")
     _git("add", "app.txt", cwd=deploy_env["seed"])
