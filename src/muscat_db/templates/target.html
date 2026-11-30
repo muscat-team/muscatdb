@@ -89,7 +89,7 @@
             <td class="mono">{{ dataset.instrument }}</td>
             <td class="mono">
               {% for tel in dataset.telescopes %}
-                <a href="/photometry?inst={{ dataset.instrument }}&amp;date={{ dataset.date }}&amp;target={{ dataset.object | urlencode }}&amp;site={{ tel[:3] }}&amp;telescope={{ tel[3:6] }}-{{ tel[6:] }}">{{ tel }}</a>{% if not loop.last %}, {% endif %}
+                <a href="/photometry?inst={{ dataset.instrument }}&amp;date={{ dataset.date }}&amp;target={{ dataset.object | urlencode }}&amp;site={{ tel[:3] }}&amp;telescope={{ tel[3:6] }}-{{ tel[6:] }}">{{ tel }}</a>{% if not loop.last %}<br>{% endif %}
               {% else %}—{% endfor %}
             </td>
             <td class="mono">{{ dataset.proposal_id or '—' }}</td>

@@ -233,6 +233,8 @@ def test_observations_show_telescope_links_for_each_camera(page, live_server):
     expect(table.get_by_role('columnheader', name='Telescope', exact=True)).to_be_visible()
     for camera, ids in [('sinistro', ['lsc1m005', 'lsc1m009']), ('sbig', ['elp0m414']), ('qhy600', ['ogg0m406'])]:
         row = table.locator(f'tbody tr[data-inst="{camera}"]')
+        cell = row.locator('td').filter(has=page.get_by_role('link', name=ids[0], exact=True))
+        assert cell.inner_text().splitlines() == ids
         for telescope in ids:
             expect(row.get_by_role('link', name=telescope)).to_be_visible()
     table.locator('input[data-col="telescope"]').fill('ogg0m406')
