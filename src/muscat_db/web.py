@@ -2625,7 +2625,7 @@ def _lco_telescope_filename_re(inst: str) -> re.Pattern:
     return re.compile(rf"^[a-z]{{3}}{prefix}(\d{{2}})-")
 
 
-def _multisite_obslog(db: str, inst: str, date: str, target: str):
+def _multisite_obslog(db: str, inst: str, date: str, target: str, denied: frozenset[str] = frozenset()):
     """Sites, physical telescope pairs and readout modes observed for this target."""
     if inst not in phot.MULTISITE_INSTRUMENTS or not (date and target):
         return [], [], []
@@ -2634,10 +2634,11 @@ def _multisite_obslog(db: str, inst: str, date: str, target: str):
         tel_re = _lco_telescope_filename_re(inst)
         inst_sites = phot.MULTISITE_SITES.get(inst, ())
         inst_modes = phot.MULTISITE_MODES.get(inst, ())
+        visible, params = _sql_not_denied(denied)
         with get_conn(db) as conn:
             cur = conn.execute(
-                "SELECT DISTINCT filename FROM frames WHERE instrument = ? AND obsdate = ? AND object = ? AND filename IS NOT NULL AND filename != ''",
-                (inst, date, target),
+                f"SELECT DISTINCT filename FROM frames WHERE {visible} AND instrument = ? AND obsdate = ? AND object = ? AND filename IS NOT NULL AND filename != ''",
+                (*params, inst, date, target),
             )
             filenames = [row[0].lower() for row in cur.fetchall() if row[0]]
             sites = sorted({fn[:3] for fn in filenames} & set(inst_sites))
@@ -2646,8 +2647,8 @@ def _multisite_obslog(db: str, inst: str, date: str, target: str):
                 for fn in filenames if (m := tel_re.match(fn))
             })
             cur = conn.execute(
-                "SELECT DISTINCT read_mode FROM frames WHERE instrument = ? AND obsdate = ? AND object = ? AND read_mode IS NOT NULL AND read_mode != ''",
-                (inst, date, target),
+                f"SELECT DISTINCT read_mode FROM frames WHERE {visible} AND instrument = ? AND obsdate = ? AND object = ? AND read_mode IS NOT NULL AND read_mode != ''",
+                (*params, inst, date, target),
             )
             modes = sorted({row[0].lower() for row in cur.fetchall() if row[0]} & set(inst_modes))
         return sites, pairs, modes
@@ -2823,7 +2824,7 @@ def photometry_page(inst: str = "", date: str = "", target: str = "", site: str 
                 if not products.hidden("photometry", inst, date, target, rid or "")
             }
         if inst in phot.MULTISITE_INSTRUMENTS:
-            db_sites, pairs, db_modes = _multisite_obslog(db, inst, date, target)
+            db_sites, pairs, db_modes = _multisite_obslog(db, inst, date, target, denied)
             available_sites = db_sites or available_sites
             available_modes = db_modes or available_modes
             scopes = phot.telescope_scopes(pairs, runs, run_outputs)
@@ -3119,8 +3120,8 @@ def transit_fit_page(inst: str = "", date: str = "", target: str = "", site: str
     elif inst:
         dates = _visible_obsdates(db, inst, denied)
     if inst and date:
-        obj_set = set(_get_objects(db, inst, date, denied=denied))
-        obj_set.update(phot.discovered_targets(inst, date))
+        obs_objects = _get_objects(db, inst, date, denied=denied)
+        obj_set = set(obs_objects) | set(phot.discovered_targets(inst, date))
         targets = sorted({
             name.replace(" ", "") for name in obj_set if not nights.hidden(inst, date, name)
         })
@@ -3158,6 +3159,14 @@ def transit_fit_page(inst: str = "", date: str = "", target: str = "", site: str
                          "_mtime": mtime, "_site": csite, "_telescope": ctelescope, "_mode": cmode, "run_id": crun,
                          "t_min": trange[0] if trange else None, "t_max": trange[1] if trange else None})
 
+        # Existing runs (each isolated in its own dir); show one run's results at
+        # a time, defaulting to the newest, selectable via the results-run chips.
+        # ``run`` unspecified -> newest; ``__legacy__`` -> the legacy single-dir
+        # run (run_id ""); an explicit run_id -> that run.
+        runs = [
+            r for r in fit.list_fit_runs(inst, date, target)
+            if not products.hidden("transit_fit", inst, date, target, r.run_id)
+        ]
         if inst in phot.MULTISITE_INSTRUMENTS:
             # A multi-site instrument's date+target can hold multiple sites /
             # physical telescopes / readout modes with identical bands. The
@@ -3165,13 +3174,22 @@ def transit_fit_page(inst: str = "", date: str = "", target: str = "", site: str
             # one site/telescope or deliberately combine several); the
             # Site/Telescope/Mode chips optionally narrow the list. The run's
             # identity is derived from whatever is actually selected at launch.
-            csv_sites = sorted({r["_site"] for r in rows if r["_site"]})
-            sel_site = site  # validated against MULTISITE_SITES[inst] above; "" == all
+            requested = next((r for r in runs if (r.run_id or "__legacy__") == run), None)
+            if requested:
+                site = requested.site if requested.site in phot.MULTISITE_SITES.get(inst, ()) else ""
+                telescope = requested.telescope if requested.telescope != "mixed" else ""
+                mode = requested.mode if requested.mode in phot.MULTISITE_MODES.get(inst, ()) else ""
+            raw_target = _resolve_dataset_target(target, obs_objects)
+            obs_sites, pairs, _ = _multisite_obslog(db, inst, date, raw_target, denied)
+            pairs = set(pairs)
+            pairs.update((r["_site"], r["_telescope"]) for r in rows)
+            pairs.update((r.site, r.telescope) for r in runs)
+            csv_sites = sorted(set(obs_sites) | {s for s, _ in pairs if s in phot.MULTISITE_SITES[inst]})
+            sel_site = site
             csv_telescopes = sorted({
-                r["_telescope"] for r in rows
-                if r["_telescope"] and (not sel_site or r["_site"] == sel_site)
+                tel for s, tel in pairs if tel and tel != "mixed" and (not site or s == site)
             })
-            sel_telescope = telescope  # "" == all
+            sel_telescope = telescope
             csv_modes = sorted({
                 r["_mode"] for r in rows
                 if r["_mode"] and (not sel_site or r["_site"] == sel_site)
@@ -3186,14 +3204,6 @@ def transit_fit_page(inst: str = "", date: str = "", target: str = "", site: str
         csvs = [{"path": r["path"], "name": r["name"], "created_at": r["created_at"], "run_id": r["run_id"],
                  "t_min": r["t_min"], "t_max": r["t_max"]} for r in rows]
 
-        # Existing runs (each isolated in its own dir); show one run's results at
-        # a time, defaulting to the newest, selectable via the results-run chips.
-        # ``run`` unspecified -> newest; ``__legacy__`` -> the legacy single-dir
-        # run (run_id ""); an explicit run_id -> that run.
-        runs = [
-            r for r in fit.list_fit_runs(inst, date, target)
-            if not products.hidden("transit_fit", inst, date, target, r.run_id)
-        ]
         if inst in phot.MULTISITE_INSTRUMENTS:
             if sel_site:
                 runs = [r for r in runs if r.is_legacy or r.site == sel_site or not r.site]
@@ -3214,9 +3224,8 @@ def transit_fit_page(inst: str = "", date: str = "", target: str = "", site: str
         elif ((_fit_run_dir_exists(inst, date, target, run)
                or _run_has_active_job("transit_fit", inst, date, target, run))
               and not products.hidden("transit_fit", inst, date, target, run)):
-            # Still running (no out/ yet, so not listed), or queued before its
-            # run directory exists: keep the old fallback.
-            sel_run = newest
+            # A queued or running fit may have no result files yet.
+            sel_run = run
         else:
             # No such run directory (deleted, or never existed), or one this
             # viewer may not see (as on /photometry): say so rather than
