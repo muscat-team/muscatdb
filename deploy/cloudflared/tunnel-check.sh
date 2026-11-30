@@ -44,8 +44,10 @@ if [ "$code" != "200" ]; then
 fi
 
 if [ -n "$PUBLIC_URL" ]; then
-  if probe="$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}\n%{errormsg}' -m 10 "$PUBLIC_URL")"; then
-    read -r pcode location <<< "$probe"
+  curl_status=0
+  probe="$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}\n%header{location}\n%{errormsg}' -m 10 "$PUBLIC_URL")" || curl_status=$?
+  read -r pcode location <<< "$probe"
+  if [ "$curl_status" -eq 0 ]; then
     host="${location#*://}"
     host="${host%%/*}"
     host="${host%%:*}"
@@ -62,9 +64,17 @@ if [ -n "$PUBLIC_URL" ]; then
         ;;
     esac
   else
-    curl_status=$?
-    keys+=("public-request-failed")
-    details+=("public request failed for ${PUBLIC_URL} (curl ${curl_status}: ${probe#*$'\n'})")
+    transfer_details="${probe#*$'\n'}"
+    # curl can leave redirect_url empty when the body transfer fails.
+    location="${location:-${transfer_details%%$'\n'*}}"
+    if [[ "$pcode" =~ ^[1-5][0-9][0-9]$ ]]; then
+      keys+=("public-incomplete-response")
+      failure="incomplete response from ${PUBLIC_URL}, got HTTP ${pcode}${location:+ -> ${location}}"
+    else
+      keys+=("public-request-failed")
+      failure="public request failed for ${PUBLIC_URL}"
+    fi
+    details+=("${failure} (curl ${curl_status}: ${transfer_details#*$'\n'})")
   fi
 fi
 

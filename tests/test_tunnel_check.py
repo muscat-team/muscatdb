@@ -84,6 +84,8 @@ def origin():
                 self.end_headers()
                 return
             self.send_response(state["public"])
+            if state.get("truncated"):
+                self.send_header("Content-Length", "10")
             if state["public"] in (301, 302, 303, 307):
                 self.send_header("Location", state["location"])
             self.end_headers()
@@ -167,6 +169,25 @@ def test_failed_public_request_alerts_once_then_recovers(tmp_path, slack, origin
     assert b"connect" in received[0].lower()
     assert _run(tmp_path, slack_port, metrics, f"http://127.0.0.1:{port}/").returncode == 0
     assert len(received) == 2 and b"recovered (was: public-request-failed)" in received[1]
+
+
+@pytest.mark.parametrize("status", [503, 302])
+def test_interrupted_public_response_after_connection_refusal(tmp_path, slack, origin, status):
+    slack_port, received = slack
+    port, state = origin
+    metrics = f"http://127.0.0.1:{port}/ready"
+    assert _run(tmp_path, slack_port, metrics, f"http://127.0.0.1:{_free_port()}/").returncode == 1
+
+    state.update(public=status, truncated=True)
+    for _ in range(2):
+        result = _run(tmp_path, slack_port, metrics, f"http://127.0.0.1:{port}/")
+        assert result.returncode == 1
+    assert len(received) == 2
+    for diagnostic in (result.stdout, received[1].decode()):
+        assert f"HTTP {status}" in diagnostic
+        assert "curl 18" in diagnostic
+        if status == 302:
+            assert state["location"] in diagnostic
 
 
 def test_a_redirect_elsewhere_is_not_access(tmp_path, slack, origin):
