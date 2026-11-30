@@ -1980,6 +1980,23 @@ class TestReducedWithoutGaia:
         assert saves[-1]["state"] == "done"
         assert saves[-1]["error_desc"] == phot.NO_GAIA_WARNING
 
+    def test_lost_parent_clean_success_has_no_warning(self, monkeypatch, tmp_path):
+        # Any error_desc on a done row is shown as a warning, so this save must
+        # store nothing for a clean run.
+        self._clear_jobs()
+        rdir = tmp_path / INST / DATE
+        rdir.mkdir(parents=True)
+        phot._run_log_path(rdir, INST, DATE, TARGET).write_text(SUCCESS_LINE)
+        monkeypatch.setattr(phot, "results_dir", lambda inst, date: rdir)
+        row = dict(
+            key=f"photometry:{INST}/{DATE}/{TARGET}", type="photometry", inst=INST,
+            date=DATE, target=TARGET, state="running", returncode=None, elapsed=10,
+            started_at=1.0, error_desc="", run_type="full", params="",
+        )
+        saves = self._sync(monkeypatch, [row])
+        assert saves[-1]["state"] == "done"
+        assert saves[-1]["error_desc"] == ""
+
 
 # ── routes (FastAPI TestClient) ──────────────────────────────────────────────
 
