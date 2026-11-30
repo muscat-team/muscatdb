@@ -945,8 +945,13 @@ def list_outputs(
     site, physical telescope (multiple 1m units can share a site), and readout
     mode (identical bands per combination). To avoid silently collapsing them
     via newest-wins, products are restricted to one (site, telescope, mode) at
-    a time: ``site``/``telescope``/``mode`` select them when given and present,
-    otherwise the newest reduction is shown by default. Telescope choices are
+    a time: ``site``/``mode`` select them when given and present, otherwise the
+    newest reduction is shown by default. A given ``telescope`` is strict: it
+    shows that telescope's products (or, failing that, products with no
+    telescope token at the requested site) and otherwise returns no products
+    rather than falling back to another telescope, so a telescope still
+    awaiting reduction reads as empty. ``scopes`` lists every (site, telescope)
+    pair present, unfiltered, with ``""`` for a missing token. Telescope choices are
     scoped to the chosen site, and mode choices to the chosen (site,
     telescope), so switching a coarser filter never lands on an empty
     combination by default. Mode is read from the ``_full`` filename token

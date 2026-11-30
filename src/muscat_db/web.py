@@ -57,7 +57,7 @@ from urllib.parse import quote, urlencode
 import httpx
 import markdown
 import nh3
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Sequence
 
 from fastapi import Body, FastAPI, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
@@ -1299,7 +1299,11 @@ def index():
     return HTMLResponse(html)
 
 
-def _night_photometry_status(inst, date, target, telescopes, visibility):
+def _night_photometry_status(
+    inst: str, date: str, target: str, telescopes: Sequence[str], visibility: ProductVisibility,
+) -> str:
+    """Photometry status for one dataset: per observed telescope when the
+    obslog names physical LCO units, otherwise across all of its runs."""
     if telescopes:
         return phot.telescope_photometry_status(
             inst, date, target, telescopes, lambda rid: visibility.hidden("photometry", inst, date, target, rid),
@@ -1427,13 +1431,29 @@ def _summary_telescopes(inst: str, values: str | None) -> list[str]:
     return sorted(t for t in (values or "").split(",") if prefix.fullmatch(t + "-"))
 
 
+NightKey = tuple[str, str]  # (object, obsdate)
+
+
 def _target_night_summaries(
     db: str, objects: list[str] | None = None, denied: frozenset[str] = frozenset()
-):
-    """Visible frame totals, filters, and instrument/telescope labels per object and date."""
-    frames = {}
-    filters = {}
-    cameras = {}
+) -> tuple[dict[NightKey, int], dict[NightKey, list[str]], dict[NightKey, dict[str, list[str]]]]:
+    """Batched per-(object, obsdate) frame totals, filter lists and cameras.
+
+    Returns ``(frames, filters, cameras)``. Frames and filters are summed over
+    every instrument that observed the night; ``cameras`` maps each instrument
+    to its physical LCO telescope ids (empty for single-site instruments). They
+    feed the Dates column and the #Frames filter (which recomputes
+    Ndataset/Filters from whatever dates currently pass) on both the homepage
+    and the Project Detail page.
+
+    Pass `objects` to scope the query to a specific set (e.g. one project's
+    members); omit it to fetch every (object, obsdate) in one query -- cheaper
+    than a large IN-list when nearly every object is wanted anyway, as on the
+    homepage.
+    """
+    frames: dict[NightKey, int] = {}
+    filters: dict[NightKey, set[str]] = {}
+    cameras: dict[NightKey, dict[str, list[str]]] = {}
     if objects is not None and not objects:
         return frames, filters, cameras
     visible_clause, params = _sql_not_denied(denied)
@@ -2859,6 +2879,8 @@ def photometry_page(inst: str = "", date: str = "", target: str = "", site: str 
             candidates = scopes
             if requested:
                 candidates = [scope for scope in scopes if matches(requested, scope)]
+                # An explicitly requested run takes precedence over a stale mode filter.
+                mode = requested.mode or mode
             elif site:
                 candidates = [scope for scope in scopes if scope.site == site]
             active_scope = next((scope for scope in candidates if scope.telescope == telescope), None)

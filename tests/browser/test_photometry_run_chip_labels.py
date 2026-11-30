@@ -97,6 +97,14 @@ def test_run_overrides_stale_telescope(page, sinistro_night, unit, stale):
     expect(page.locator('a.csv-link').first).to_have_attribute('href', re.compile(f'tel{unit}_ip_261003.csv'))
 
 
+def test_run_overrides_stale_mode(page, sinistro_night):
+    # tel06-default is a central_2k_2x2 run, so a leftover full_frame mode
+    # filter must not hide it behind a "run not found" message.
+    page.goto(f'{sinistro_night}&run=tel06-default&mode=full_frame')
+    expect(page.locator('a.csv-link').first).to_have_attribute('href', re.compile('tel06_ip_261003.csv'))
+    expect(page.get_by_role('link', name='elp · 1m0-06', exact=True)).to_have_class(re.compile(r'\bactive\b'))
+
+
 def test_switch_telescope_and_visit_unreduced_frames(page, sinistro_night):
     page.goto(f'{sinistro_night}&run=tel06-default')
     page.select_option('#opt-telescope', '1m0-08')
