@@ -173,16 +173,16 @@
       <span class="site-label">Site:</span>
       {% for s in outputs.sites %}
       <a class="site-chip {% if s == sel_site %}active{% endif %}"
-         href="{{ base_qs ~ '&site=' ~ s ~ telescope_qs ~ mode_qs }}">{{ s }}</a>
+         href="{{ base_qs ~ '&site=' ~ s ~ mode_qs }}">{{ s }}</a>
       {% endfor %}
     </div>
     {% endif %}
-    {% if outputs and outputs.telescopes | length > 1 %}
+    {% if telescope_scopes %}
     <div class="site-chips">
       <span class="site-label">Telescope:</span>
-      {% for tel in outputs.telescopes %}
-      <a class="site-chip {% if tel == sel_telescope %}active{% endif %}"
-         href="{{ base_qs ~ site_qs ~ '&telescope=' ~ tel ~ mode_qs }}">{{ tel }}</a>
+      {% for scope in telescope_scopes %}
+      <a class="site-chip{% if scope == active_scope %} active{% endif %}{% if not scope.has_run %} no-run{% endif %}"
+         href="{{ base_qs ~ '&telescope=' ~ scope.telescope }}">{{ scope.label }}</a>
       {% endfor %}
     </div>
     {% endif %}
@@ -200,7 +200,7 @@
       <span class="site-label">Run:</span>
       {% for r in runs %}
       <a class="site-chip {% if r.run_id == sel_run %}active{% endif %}"
-         href="{{ base_qs ~ site_qs ~ telescope_qs ~ mode_qs ~ '&run=' ~ (r.run_id or '__legacy__') }}">{{ run_labels[r.run_id] }}</a>{% endfor %}
+         href="{{ base_qs ~ telescope_qs ~ '&run=' ~ (r.run_id or '__legacy__') }}">{{ run_labels[r.run_id] }}</a>{% endfor %}
     </div>
     {% endif %}
   </div>
@@ -369,7 +369,7 @@
     <div class="empty-state error">
       <div class="empty-icon">⚠</div>
       <div id="phot-no-reduction">
-        <h2>No reduction found</h2>
+        <h2>{% if active_scope and not active_scope.has_run %}No reduction yet for {{ active_scope.label }}{% else %}No reduction found{% endif %}</h2>
         <p>No prose outputs yet for this target — configure options below and run.</p>
       </div>
       <div id="phot-no-reference" hidden>
@@ -896,7 +896,14 @@
 
   // ----- persistent job: resume or show banner across page navigations -----
   function saveJob() { MuscatStorage.setJSON(JOB_KEY, { inst: inst, date: date, target: target, run_id: runId }); }
-  function clearJob() { MuscatStorage.remove(JOB_KEY); }
+  function sameJob(saved, job) {
+    return saved && saved.inst === job.inst && saved.date === job.date &&
+      saved.target === job.target && (saved.run_id || '') === (job.run || '');
+  }
+  function currentJob() { return { inst: inst, date: date, target: target, run: runId }; }
+  function clearJob(job) {
+    if (sameJob(MuscatStorage.getJSON(JOB_KEY, null), job || currentJob())) MuscatStorage.remove(JOB_KEY);
+  }
   // Defined here but invoked at the end of the script, after cancelBtn, logEl,
   // runBtns, and polling are assigned. Calling it inline would run setRunning()
   // while those vars are still undefined, so the cancel button would never show
@@ -907,9 +914,11 @@
     // session or another tab). This keeps the Run buttons disabled and the
     // Cancel button visible whenever the server reports an active/queued job.
     if (inst && date && target) {
+      var checkedRun = runId;
       var cqs = 'inst=' + encodeURIComponent(inst) + '&date=' + encodeURIComponent(date) + '&target=' + encodeURIComponent(target);
       if (runId) cqs += '&run=' + encodeURIComponent(runId);
       fetch('/api/photometry/status?' + cqs).then(function (r) { return r.json(); }).then(function (s) {
+        if (checkedRun !== runId) return;
         renderRunStatus(s.state, s.error_desc);
         if (s.state === 'pending' || s.state === 'running' || s.state === 'cancelling' || s.state === 'finalizing') {
           saveJob();
@@ -925,6 +934,7 @@
           // whatever (possibly cached) state the page loaded with.
           setRunning(false);
           clearJob();
+          if (getActiveJobs().length) poll();
           // A run that failed or was cancelled since this page was last
           // rendered would otherwise vanish here -- job_status() already has
           // it (via _persisted_status), but nothing on this page read it, so
@@ -1208,6 +1218,10 @@
   }
 
   restoreOptions();
+  {% if active_scope %}
+  if (siteSel) siteSel.value = {{ run_defaults.site|tojson }};
+  if (telescopeSel) telescopeSel.value = {{ run_defaults.telescope|tojson }};
+  {% endif %}
 
   // Apply URL parameter overrides (e.g., ?overwrite=false overrides localStorage)
   (function () {
@@ -1601,7 +1615,7 @@
     }
     // Background job(s) from saved state
     var saved = MuscatStorage.getJSON(JOB_KEY, null);
-    if (saved && saved.inst && !(saved.inst === inst && saved.date === date && saved.target === target)) {
+    if (saved && saved.inst && !sameJob(saved, currentJob())) {
       jobs.push({ inst: saved.inst, date: saved.date, target: saved.target, run: saved.run_id || '' });
     }
     return jobs;
@@ -1709,7 +1723,8 @@
   // Site/telescope/mode are both reduction options and URL view filters.  A
   // normal reload would retain the old query string, so navigate with the
   // current filter values instead.
-  function navigateSinistroFilters() {
+  function navigateSinistroFilters(event) {
+    if (event.target === siteSel && telescopeSel) telescopeSel.value = '';
     saveOptions();
     var qs = new URLSearchParams();
     if (inst) qs.set('inst', inst);
@@ -1718,7 +1733,6 @@
     if (siteSel && siteSel.value) qs.set('site', siteSel.value);
     if (telescopeSel && telescopeSel.value) qs.set('telescope', telescopeSel.value);
     if (modeSel && modeSel.value) qs.set('mode', modeSel.value);
-    if (runId) qs.set('run', runId);
     if (typeof window.showLoading === 'function') {
       window.showLoading('Updating…');
     }
@@ -1977,7 +1991,7 @@
     if (!banner || !bannerMsg || !bannerLink) return;
 
     if (s.state === 'none') {
-      clearJob();
+      clearJob(jobSpec);
       banner.style.display = 'none';
       return;
     }
@@ -1991,7 +2005,7 @@
     } else if (s.state === 'pending') {
       nextPollDelay = Math.min(nextPollDelay || 7000, 7000);
     } else if (s.state === 'done' || s.state === 'error' || s.state === 'cancelled') {
-      clearJob();
+      clearJob(jobSpec);
       setTimeout(function () { banner.style.display = 'none'; }, 15000);
     }
   }
@@ -2047,6 +2061,9 @@
       }
       if (res.run_id !== undefined) {
         runId = res.run_id || '';
+        var url = new URL(window.location.href);
+        url.searchParams.set('run', runId || '__legacy__');
+        window.history.replaceState(null, '', url);
         saveJob();
       }
       if (res.queued) {

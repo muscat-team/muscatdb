@@ -8,12 +8,14 @@ showed only the run name, so the page read "Run: default default".
 from __future__ import annotations
 
 import json
+import re
 import shutil
+import sqlite3
 
 import pytest
 from playwright.sync_api import expect
 
-from tests.browser.seed import RUN_ID
+from tests.browser.seed import LIGHTCURVE, PNG, RUN_ID
 
 URL = '/photometry?inst=muscat3&date=261001&target=TOI-1000'
 # One night reduced per telescope, and one reduced per site.
@@ -64,3 +66,52 @@ def test_a_unique_run_name_is_shown_unchanged(page, live_server):
         page.context.close()
         for run_id in SAME_NAME_RUNS:
             shutil.rmtree(parent / run_id)
+
+
+@pytest.fixture
+def sinistro_night(live_server):
+    parent = live_server.root / 'prose/sinistro/261003/_runs/TOI-1000'
+    with sqlite3.connect(live_server.db) as conn:
+        for unit in ('06', '08'):
+            conn.execute(
+                "INSERT INTO frames (instrument, obsdate, ccd, filename, object) "
+                "VALUES ('sinistro', '261003', 0, ?, 'TOI-1000')",
+                (f'elp1m0{unit}-fa01-20261003-0001.fits',),
+            )
+            directory = parent / f'tel{unit}-default'
+            directory.mkdir(parents=True)
+            stem = f'TOI-1000_sinistro_elp_tel{unit}'
+            (directory / f'{stem}_ip_261003.csv').write_text(LIGHTCURVE)
+            (directory / f'{stem}_261003_lightcurves.png').write_bytes(PNG)
+    yield '/photometry?inst=sinistro&date=261003&target=TOI-1000'
+    shutil.rmtree(parent)
+
+
+@pytest.mark.parametrize(('unit', 'stale'), [('06', '08'), ('08', '06')])
+def test_run_overrides_stale_telescope(page, sinistro_night, unit, stale):
+    page.goto(f'{sinistro_night}&run=tel{unit}-default&telescope=1m0-{stale}')
+    expect(page.get_by_role('link', name=f'elp · 1m0-{unit}', exact=True)).to_have_class(
+        re.compile(r'\bactive\b')
+    )
+    expect(page.locator('#opt-telescope')).to_have_value(f'1m0-{unit}')
+    expect(page.locator('a.csv-link').first).to_have_attribute('href', re.compile(f'tel{unit}_ip_261003.csv'))
+
+
+def test_switch_telescope_and_visit_unreduced_frames(page, sinistro_night):
+    page.goto(f'{sinistro_night}&run=tel06-default')
+    page.select_option('#opt-telescope', '1m0-08')
+    page.wait_for_url('**telescope=1m0-08*')
+    assert 'run=' not in page.url
+    expect(page.locator('a.csv-link').first).to_have_attribute('href', re.compile('tel08_ip_261003.csv'))
+    page.get_by_role('link', name='lsc · 1m0-05', exact=True).click()
+    expect(page.locator('#output-area')).to_contain_text('No reduction yet for lsc · 1m0-05')
+    expect(page.locator('#output-area a.csv-link')).to_have_count(0)
+    expect(page.locator('#opt-site')).to_have_value('lsc')
+
+
+def test_unreduced_telescope_from_obslog(page, sinistro_night):
+    page.goto(f'{sinistro_night}&telescope=1m0-05')
+    chip = page.get_by_role('link', name='lsc · 1m0-05', exact=True)
+    expect(chip).to_have_css('border-top-style', 'dashed')
+    expect(page.locator('#output-area')).to_contain_text('No reduction yet for lsc · 1m0-05')
+    expect(page.locator('#output-area a.csv-link')).to_have_count(0)

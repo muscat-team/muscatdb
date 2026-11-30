@@ -2625,23 +2625,8 @@ def _lco_telescope_filename_re(inst: str) -> re.Pattern:
     return re.compile(rf"^[a-z]{{3}}{prefix}(\d{{2}})-")
 
 
-def _sinistro_obslog_choices(
-    db: str, inst: str, date: str, target: str, site: str = ""
-) -> tuple[list[str], list[str], list[str]]:
-    """``(sites, telescopes, modes)`` present in the obslog for a multi-site
-    instrument's (sinistro/sbig/qhy600) target+date, optionally scoping the
-    telescope list to one ``site``.
-
-    The LCO site is the 3-char filename prefix (e.g. ``cpt1m010-...``); the
-    physical telescope is the 2-digit unit number right after the telescope
-    class token in that same prefix (e.g. ``cpt1m010-`` -> unit ``10``,
-    reconstructed as the canonical TELESCOP-style value ``'1m0-10'``); the
-    mode is ``read_mode`` (CONFMODE). Site/mode are intersected with the
-    instrument's known valid sets so a stray prefix or non-canonical
-    read_mode (MUSCAT_FAST/SLOW) can't leak in; telescope is open-ended
-    (LCO's fleet changes over time) so only the filename shape is validated.
-    Empty lists for non-multi-site instruments or on error.
-    """
+def _multisite_obslog(db: str, inst: str, date: str, target: str):
+    """Sites, physical telescope pairs and readout modes observed for this target."""
     if inst not in phot.MULTISITE_INSTRUMENTS or not (date and target):
         return [], [], []
     try:
@@ -2656,20 +2641,25 @@ def _sinistro_obslog_choices(
             )
             filenames = [row[0].lower() for row in cur.fetchall() if row[0]]
             sites = sorted({fn[:3] for fn in filenames} & set(inst_sites))
-            scoped = [fn for fn in filenames if not site or fn.startswith(site)]
-            telescopes = sorted({
-                f"{tel_prefix}-{m.group(1)}"
-                for fn in scoped
-                if (m := tel_re.match(fn))
+            pairs = sorted({
+                (fn[:3], f"{tel_prefix}-{m.group(1)}")
+                for fn in filenames if (m := tel_re.match(fn))
             })
             cur = conn.execute(
                 "SELECT DISTINCT read_mode FROM frames WHERE instrument = ? AND obsdate = ? AND object = ? AND read_mode IS NOT NULL AND read_mode != ''",
                 (inst, date, target),
             )
             modes = sorted({row[0].lower() for row in cur.fetchall() if row[0]} & set(inst_modes))
-        return sites, telescopes, modes
+        return sites, pairs, modes
     except Exception:
         return [], [], []
+
+
+def _sinistro_obslog_choices(
+    db: str, inst: str, date: str, target: str, site: str = ""
+) -> tuple[list[str], list[str], list[str]]:
+    sites, pairs, modes = _multisite_obslog(db, inst, date, target)
+    return sites, sorted({tel for s, tel in pairs if not site or s == site}), modes
 
 
 def _site_required_error(db: str, inst: str, date: str, target: str, options: dict) -> str | None:
@@ -2791,6 +2781,8 @@ def photometry_page(inst: str = "", date: str = "", target: str = "", site: str 
     available_modes: list[str] = list(phot.MULTISITE_MODES.get(inst, ()))
     outputs = None
     runs: list = []
+    scopes = []
+    active_scope = None
     sel_run: str | None = None
     missing_run = ""
     previews: dict[str, dict] = {}
@@ -2831,10 +2823,36 @@ def photometry_page(inst: str = "", date: str = "", target: str = "", site: str 
                 if not products.hidden("photometry", inst, date, target, rid or "")
             }
         if inst in phot.MULTISITE_INSTRUMENTS:
-            if site:
-                runs = [r for r in runs if r.is_legacy or r.site == site or not r.site]
-            if telescope:
-                runs = [r for r in runs if r.is_legacy or r.telescope == telescope or not r.telescope]
+            db_sites, pairs, db_modes = _multisite_obslog(db, inst, date, target)
+            available_sites = db_sites or available_sites
+            available_modes = db_modes or available_modes
+            scopes = phot.telescope_scopes(pairs, runs, run_outputs)
+            requested = next((r for r in runs if (r.run_id or "__legacy__") == run), None)
+
+            def matches(r, scope):
+                return phot.run_in_scope(r, run_outputs[r.run_id or None], scope.site, scope.telescope)
+
+            candidates = scopes
+            if requested:
+                candidates = [scope for scope in scopes if matches(requested, scope)]
+            elif site:
+                candidates = [scope for scope in scopes if scope.site == site]
+            active_scope = next((scope for scope in candidates if scope.telescope == telescope), None)
+            if active_scope is None:
+                for r in ([requested] if requested else runs):
+                    preferred = run_outputs[r.run_id or None].get("telescope") or r.telescope
+                    choices = [scope for scope in candidates if matches(r, scope)]
+                    if choices:
+                        active_scope = next((scope for scope in choices if scope.telescope == preferred), choices[0])
+                        break
+            if active_scope is None and candidates:
+                active_scope = candidates[0]
+            if active_scope:
+                site, telescope = active_scope.site, active_scope.telescope
+                runs = [r for r in runs if matches(r, active_scope)]
+            elif site:
+                runs = [r for r in runs if r.is_legacy or not r.site or r.site == site]
+            available_telescopes = sorted({tel for s, tel in pairs if not site or s == site})
             if mode:
                 runs = [r for r in runs if r.is_legacy or r.mode == mode or not r.mode]
         run_ids = {r.run_id for r in runs}
@@ -2845,7 +2863,7 @@ def photometry_page(inst: str = "", date: str = "", target: str = "", site: str 
             sel_run = "" if "" in run_ids else None
         elif run in run_ids:
             sel_run = run
-        elif run in run_outputs:
+        elif run in run_outputs and not run_outputs[run].get("has_any"):
             # The run directory exists (list_photometry_runs() scanned it and
             # populated run_outputs for it) but produced no output files --
             # still running, or it failed before writing anything, so
@@ -2856,9 +2874,7 @@ def photometry_page(inst: str = "", date: str = "", target: str = "", site: str 
         elif (_run_has_active_job("photometry", inst, date, target, run)
               and not (denied and _product_visibility(denied).hidden(
                   "photometry", inst, date, target, run))):
-            # Queued or not yet claimed: the job exists but has no run
-            # directory yet. Keep the old fallback rather than call it deleted.
-            sel_run = newest
+            sel_run = run
         else:
             # No such run directory (deleted, or never existed): say so rather
             # than silently showing another run under this URL.
@@ -2877,7 +2893,7 @@ def photometry_page(inst: str = "", date: str = "", target: str = "", site: str 
                 outputs = run_outputs[run_key]
             else:
                 outputs = phot.list_outputs(inst, date, target, site=site or None, telescope=telescope or None, mode=mode or None, run_id=sel_run or None)
-        elif missing_run:
+        elif missing_run or active_scope:
             outputs = phot.empty_outputs()
         else:
             outputs = phot.list_outputs(inst, date, target, site=site or None, telescope=telescope or None, mode=mode or None)
@@ -2927,17 +2943,6 @@ def photometry_page(inst: str = "", date: str = "", target: str = "", site: str 
                     }
         except Exception:
             logger.debug("failed to load obs metadata for photometry page %s/%s/%s", inst, date, target, exc_info=True)
-
-        # Restrict the site/telescope/mode run-option dropdowns to what the
-        # obslog actually holds for this target+date, so you can't launch a
-        # reduction for a site/telescope/mode with no frames.
-        db_sites, db_telescopes, db_modes = _sinistro_obslog_choices(db, inst, date, target, site=site)
-        if db_sites:
-            available_sites = db_sites
-        if db_telescopes:
-            available_telescopes = db_telescopes
-        if db_modes:
-            available_modes = db_modes
 
         # fall through; previews computed below when outputs exist
         if outputs["has_any"]:
@@ -3008,7 +3013,8 @@ def photometry_page(inst: str = "", date: str = "", target: str = "", site: str 
         target_norm_name=target_norm_name,
         dataset_target=target,
         sel_site=(outputs.get("site") if outputs else "") or "",
-        sel_telescope=(outputs.get("telescope") if outputs else "") or "",
+        sel_telescope=telescope if active_scope else (outputs or {}).get("telescope") or "",
+        telescope_scopes=scopes, active_scope=active_scope,
         sel_mode=(outputs.get("mode") if outputs else "") or "",
         runs=runs,
         run_labels=phot.run_chip_labels(runs),
