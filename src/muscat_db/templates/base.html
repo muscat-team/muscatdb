@@ -58,8 +58,13 @@
     // the app always answers it with 200 and never redirects it, so an
     // opaqueredirect can only come from Access. Without Access (local
     // or dev), or when the network is really down, the probe never says expired.
+    // A poller failing every few seconds (server restarting, network down)
+    // would otherwise probe on every failure; a "not expired" answer is
+    // reused for this long.
+    var SESSION_RECHECK_MS = 10000;
     var sessionExpired = false;
     var sessionProbe = null;
+    var lastNotExpiredAt = -Infinity;
     function showSessionExpired() {
       if (document.getElementById('session-expired')) return;
       if (!document.body) {
@@ -83,6 +88,7 @@
     function checkSession() {
       if (sessionExpired) return Promise.resolve(true);
       if (sessionProbe) return sessionProbe;
+      if (Date.now() - lastNotExpiredAt < SESSION_RECHECK_MS) return Promise.resolve(false);
       sessionProbe = origFetch('/healthz', { redirect: 'manual', cache: 'no-store' })
         .then(function (r) { return r.type === 'opaqueredirect'; }, function () { return false; })
         .then(function (expired) {
@@ -90,6 +96,8 @@
           if (expired) {
             sessionExpired = true;
             showSessionExpired();
+          } else {
+            lastNotExpiredAt = Date.now();
           }
           return expired;
         });

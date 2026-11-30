@@ -90,3 +90,31 @@ def test_network_failure_with_a_live_session_shows_no_banner(page):
     assert "Could not reach the server" in message
     page.wait_for_load_state("networkidle")
     expect(page.locator("#session-expired")).to_have_count(0)
+
+
+def test_network_down_entirely_shows_no_banner(page):
+    """When the probe itself cannot connect, that is still not an expired session."""
+    _loaded(page)
+    page.problems.allowed.extend(["requestfailed", "ERR_INTERNET_DISCONNECTED"])
+    page.route("**/api/**", lambda route: route.abort("internetdisconnected"))
+    page.route("**/healthz", lambda route: route.abort("internetdisconnected"))
+
+    message = page.evaluate(
+        "() => MuscatFetch.fetchJson('/api/targets').then(() => 'ok', e => e.message)")
+    assert "Could not reach the server" in message
+    expect(page.locator("#session-expired")).to_have_count(0)
+
+
+def test_repeated_failures_with_a_live_session_probe_once(page):
+    """A poller failing every few seconds must not double its traffic with probes."""
+    _loaded(page)
+    page.problems.allowed.extend(["requestfailed", "ERR_CONNECTION_RESET"])
+    page.route("**/api/**", lambda route: route.abort("connectionreset"))
+    probes = []
+    page.on("request", lambda req: probes.append(req.url) if req.url.endswith("/healthz") else None)
+
+    for i in range(5):
+        page.evaluate(
+            "url => MuscatFetch.fetchJson(url).catch(() => null)", f"/api/targets?poll={i}")
+    page.wait_for_load_state("networkidle")
+    assert len(probes) == 1
