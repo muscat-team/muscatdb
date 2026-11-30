@@ -241,3 +241,20 @@ def test_observations_show_telescope_links_for_each_camera(page, live_server):
     expect(table.locator('tbody tr:visible')).to_have_count(1)
     table.get_by_role('link', name='ogg0m406').click()
     page.wait_for_url('**/photometry?inst=qhy600&date=261003&target=TOI-1000&site=ogg&telescope=0m4-06')
+
+
+def test_narrowband_filters_stack_below_broadband_filters(page, live_server):
+    import sqlite3
+
+    with sqlite3.connect(live_server.db) as conn:
+        for band in ('Na_D', 'g_narrow'):
+            conn.execute(
+                "INSERT INTO summaries (object, obsdate, instrument, filter, ccd, nframes) "
+                "VALUES ('TOI-1000', '261001', 'muscat3', ?, 0, 1)", (band,)
+            )
+    page.goto(URL)
+    row = page.locator(f'{ROWS}[data-date="261001"]')
+    cell = row.locator('td').filter(has=page.get_by_text('g_narrow', exact=True))
+    lines = cell.inner_text().splitlines()
+    assert lines[0].split() == ['g', 'r']
+    assert sorted(lines[1:]) == ['Na_D', 'g_narrow']

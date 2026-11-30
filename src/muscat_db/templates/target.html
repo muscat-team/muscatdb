@@ -94,8 +94,8 @@
             </td>
             <td class="mono">{{ dataset.proposal_id or '—' }}</td>
             <td>
-              {% for c in dataset.filter_chips %}
-                <span class="badge badge-filter-{{ c.color }}{% if c.narrow %} narrow{% endif %}">{{ c.label }}</span>
+              {% for c in dataset.filter_chips|sort(attribute="narrow") %}
+                <span class="badge badge-filter-{{ c.color }}{% if c.narrow %} narrow filter-narrow-line{% endif %}">{{ c.label }}</span>
               {% endfor %}
             </td>
             <td class="mono">
