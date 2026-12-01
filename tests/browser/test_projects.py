@@ -133,6 +133,8 @@ def test_project_table_sorts_targets_and_exports_csv(page):
         with page.expect_navigation():
             page.click('#attach-target-btn')
     header = page.locator('#project-targets-table th[data-sort-attr="normName"]')
+    page.locator('#project-targets-table th .help-tooltip[data-tip^="Number of datasets for this target with full photometry"]').first.hover()
+    expect(page.locator("#th-tip")).to_contain_text("Number of datasets for this target with full photometry")
     header.click()
     names = page.locator('#project-targets-table tbody tr').evaluate_all('rs => rs.map(r => r.dataset.normName)')
     assert len(names) == 2

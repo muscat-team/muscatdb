@@ -68,6 +68,8 @@ def test_without_a_token_windows_still_follow_the_ephemeris(page):
     # Rows, not #msg-windows: a late target lookup can rewrite that message.
     expect(page.locator("#windows-body tr")).to_have_count(4)
 
+    page.locator('#windows-table th .help-tooltip[data-tip^="Choose how"]').hover()
+    expect(page.locator("#th-tip")).to_contain_text("sites that can observe")
     mids = _mid_times_utc(page)
     assert len(mids) == 4
     for mid in mids:

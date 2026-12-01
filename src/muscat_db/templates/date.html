@@ -7,19 +7,19 @@
 
 {% for ccd in ccds %}
 <h2>CCD {{ ccd }}</h2>
-<table>
+<table class="th-tips">
 <thead>
   <tr>
     <th>OBJECT</th>
     <th>EXPTIME</th>
-    <th>READ_MODE</th>
+    <th>READ_MODE <span class="help-tooltip" title="Detector readout mode recorded for these exposures.">?</span></th>
     <th>TELESCOPE</th>
-    <th>FRAME#1</th>
-    <th>FRAME#2</th>
-    <th>UT-STRT1</th>
-    <th>UT-STRT2</th>
-    <th>NFRAMES</th>
-    <th class="no-sort">PHOT</th>
+    <th>FRAME#1 <span class="help-tooltip" title="Filename of the first exposure in this obslog group.">?</span></th>
+    <th>FRAME#2 <span class="help-tooltip" title="Filename of the last exposure in this obslog group.">?</span></th>
+    <th>UT-STRT1 <span class="help-tooltip" title="UTC start time of the first exposure in the group.">?</span></th>
+    <th>UT-STRT2 <span class="help-tooltip" title="UTC start time of the last exposure in the group.">?</span></th>
+    <th>NFRAMES <span class="help-tooltip" title="Number of frames in this CCD and observing group.">?</span></th>
+    <th class="no-sort">PHOT <span class="help-tooltip" title="Open photometry for this target, instrument and night.">?</span></th>
   </tr>
 </thead>
 <tbody>

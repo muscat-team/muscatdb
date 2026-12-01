@@ -2637,7 +2637,8 @@ def test_lco_archive_download_status_endpoint_persists_done_job(mock_db, monkeyp
 def test_lco_schedule_page_has_obs_column_constraints_plotly_and_persistence():
     page = TestClient(app).get("/lco/schedule").text
     # Observability column + filter.
-    assert "<th>Transit obs</th>" in page and "<th>Visibility</th>" in page
+    assert re.search(r"<th>Transit obs\s*<", page)
+    assert "<th>Visibility</th>" in page
     assert 'id="win-filter"' in page
     # Configurable constraints and coordinates.
     assert 'id="sch-obs-airmass"' in page and 'id="sch-twilight"' in page and 'id="sch-moon-sep"' in page
@@ -3207,7 +3208,7 @@ def test_target_page_renders_propid_column(mock_db, monkeypatch):
 
     assert r.status_code == 200
     html = r.text
-    assert '<th data-sort-attr="propid">PROPID</th>' in html
+    assert re.search(r'<th data-sort-attr="propid">PROPID\b', html)
     assert 'data-col="propid"' in html
     assert 'data-propid="KEY2026B-001"' in html
     assert '<td class="mono">KEY2026B-001</td>' in html

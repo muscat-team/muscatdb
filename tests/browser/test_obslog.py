@@ -76,6 +76,8 @@ def test_empty_obslog_pages_explain_the_absence_of_data(page, path, message):
 
 def test_ccd_table_shows_header_values_and_distinct_frames(page):
     page.goto('/muscat3/261001/ccd0')
+    page.locator('thead th .help-tooltip[data-tip^="Secondary-mirror"]').first.hover()
+    expect(page.locator("#th-tip")).to_contain_text("Secondary-mirror")
     rows = page.locator('tbody tr')
     assert rows.count() == 2
     first = rows.first.locator('td').all_inner_texts()

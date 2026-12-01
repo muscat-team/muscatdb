@@ -164,7 +164,7 @@ def test_object_column_uses_archive_header_names_as_text(page, archive, monkeypa
     page.locator('#target-lco-details > summary').click()
     expect(page.locator('#target-lco-table tbody tr')).to_have_count(2)
     headers = page.locator('#target-lco-table thead th').all_inner_texts()
-    assert headers[:2] == ['Night', 'Object']
+    assert [h.rstrip(' ?\n') for h in headers[:2]] == ['Night', 'Object']
     cells = page.locator('#target-lco-table tbody tr td:nth-child(2)')
     expect(cells.nth(0)).to_have_text('—')
     expect(cells.nth(1)).to_have_text('<b>Other alias</b>, Header alias')

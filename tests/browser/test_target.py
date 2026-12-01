@@ -135,9 +135,28 @@ def test_exofop_obslog_names_the_planet_of_each_row(page):
     page.route("**/api/lco/archive/exofop?*", lambda route: route.fulfill(json=report))
     _open_section(page, "exofop-obslog-details")
     headers = page.locator("#exofop-obslog-table thead th").all_inner_texts()
-    assert headers[0] == "Planet"
+    assert re.sub(r"\s*\?$", "", headers[0]) == "Planet"
     first_cells = page.locator("#exofop-obslog-tbody tr td:first-child").all_inner_texts()
     assert first_cells == ["TOI 1000.01", "TIC 50365310.02"]
+
+
+def test_observations_headers_explain_each_column_without_sorting(page):
+    page.goto(URL)
+    headers = page.locator("#datasets-table thead tr:first-child th")
+    assert headers.count() == headers.locator(".help-tooltip").count() == 11
+    dates = _visible_dates(page)
+    frames_help = page.locator('#datasets-table th[data-sort-attr="frames"] .help-tooltip')
+    frames_help.hover()
+    bubble = page.locator("#th-tip")
+    expect(bubble).to_be_visible()
+    expect(bubble).to_contain_text("summed over all bands")
+    box = bubble.bounding_box()
+    assert box["y"] >= 0 and box["x"] >= 0 and box["x"] + box["width"] <= page.viewport_size["width"]
+    frames_help.click()
+    assert _visible_dates(page) == dates
+    assert page.locator('#datasets-table th[data-sort-attr="frames"]').get_attribute("data-sort-dir") is None
+    page.mouse.move(0, 0)
+    expect(bubble).to_be_hidden()
 
 
 def _row_texts(page, table: str) -> list[dict]:
@@ -235,9 +254,9 @@ def test_photometry_link_opens_the_selected_night(page):
 def test_dataset_sort_and_numeric_filters_combine(page):
     page.goto(URL)
     header = page.locator('#datasets-table th[data-sort-attr="date"]')
-    header.click()
+    header.click(position={"x": 4, "y": 4})  # the label, not the help mark
     first = _visible_dates(page)
-    header.click()
+    header.click(position={"x": 4, "y": 4})
     assert _visible_dates(page) == list(reversed(first))
     page.fill('#dataset-search', 'sinistro')
     assert _visible_dates(page) == ['261003']
@@ -314,7 +333,7 @@ def test_observations_show_telescope_links_for_each_camera(page, live_server):
             )
     page.goto(URL)
     table = page.locator('#datasets-table')
-    expect(table.get_by_role('columnheader', name='Telescope', exact=True)).to_be_visible()
+    expect(table.get_by_role('columnheader', name=re.compile(r'^Telescope\b'))).to_be_visible()
     for camera, ids in [('sinistro', ['lsc1m005', 'lsc1m009']), ('sbig', ['elp0m414']), ('qhy600', ['ogg0m406'])]:
         row = table.locator(f'tbody tr[data-inst="{camera}"]')
         cell = row.locator('td').filter(has=page.get_by_role('link', name=ids[0], exact=True))

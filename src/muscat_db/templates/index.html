@@ -55,15 +55,15 @@
 
 {% macro target_table(rows, table_id) %}
 <div class="csv-wrap">
-<table id="{{ table_id }}">
+<table class="th-tips" id="{{ table_id }}">
   <thead>
     <tr>
-      <th data-sort-attr="name">Object</th>
-      <th data-sort-attr="normName">Normalized Target</th>
-      <th data-sort-attr="dates">Dates &middot; Inst / Telescope &middot; Nframes</th>
-      <th data-sort-attr="nDates"      data-sort-type="number" title="This row's dataset count (total across the normalized target)">Ndataset (total)</th>
-      <th data-sort-attr="filters">Filters</th>
-      <th data-sort-attr="tags">Tags</th>
+      <th data-sort-attr="name">Object <span class="help-tooltip" title="OBJECT name as logged in the FITS headers. One target can be logged under several spellings, each on its own row.">?</span></th>
+      <th data-sort-attr="normName">Normalized Target <span class="help-tooltip" title="Name that every OBJECT spelling of a target is grouped under. Opens the target page.">?</span></th>
+      <th data-sort-attr="dates">Dates &middot; Inst / Telescope &middot; Nframes <span class="help-tooltip" title="Each night (YYMMDD, opens the night page) with its instrument (M1-M4: MuSCAT 1-4, S: Sinistro, SB: SBIG, Q: QHY600), the LCO telescopes that observed it, and frame count. The Nframes &gt; filter above hides nights at or below its value.">?</span></th>
+      <th data-sort-attr="nDates"      data-sort-type="number">Ndataset (total) <span class="help-tooltip" title="Distinct observing nights for this OBJECT spelling, and in brackets the total across the normalized target.">?</span></th>
+      <th data-sort-attr="filters">Filters <span class="help-tooltip" title="Bands observed on any night. Narrow-band filters are listed on their own line.">?</span></th>
+      <th data-sort-attr="tags">Tags <span class="help-tooltip" title="Projects this target is tagged in; a tag opens its project page. + Tag adds one.">?</span></th>
     </tr>
     <tr class="filter-row">
       <th><input type="text" data-col="name"        placeholder="raw OBJECT…"></th>

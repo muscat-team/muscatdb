@@ -42,20 +42,20 @@
 
       {% if datasets %}
       <div class="csv-wrap">
-      <table data-no-resize id="datasets-table">
+      <table class="th-tips" data-no-resize id="datasets-table">
         <thead>
           <tr>
-            <th data-sort-attr="date">Date</th>
-            <th data-sort-attr="object">Object</th>
-            <th data-sort-attr="inst">Instrument</th>
-            <th data-sort-attr="telescopes">Telescope</th>
-            <th data-sort-attr="propid">PROPID</th>
-            <th data-sort-attr="filters">Filters</th>
-            <th data-sort-attr="airmassMax" data-sort-type="number">Airmass</th>
-            <th data-sort-attr="frames" data-sort-type="number"># Frames</th>
-            <th data-sort-attr="phot">Phot</th>
-            <th data-sort-attr="fit">Fit</th>
-            <th data-sort-attr="note">Notes</th>
+            <th data-sort-attr="date">Date <span class="help-tooltip" title="Observing night (YYMMDD). Opens that night&#x27;s page.">?</span></th>
+            <th data-sort-attr="object">Object <span class="help-tooltip" title="OBJECT name as logged in the FITS headers. One target can be logged under several spellings.">?</span></th>
+            <th data-sort-attr="inst">Instrument <span class="help-tooltip" title="Instrument that took the frames.">?</span></th>
+            <th data-sort-attr="telescopes">Telescope <span class="help-tooltip" title="LCO telescopes that observed this night. Each opens photometry for that telescope.">?</span></th>
+            <th data-sort-attr="propid">PROPID <span class="help-tooltip" title="LCO proposal ID (PROPID header). — for MuSCAT and MuSCAT2, which have none. Nights under a proposal you may not see are hidden.">?</span></th>
+            <th data-sort-attr="filters">Filters <span class="help-tooltip" title="Bands with frames on this night.">?</span></th>
+            <th data-sort-attr="airmassMax" data-sort-type="number">Airmass <span class="help-tooltip" title="Lowest and highest airmass of the night&#x27;s frames. The filter below and sorting use the highest.">?</span></th>
+            <th data-sort-attr="frames" data-sort-type="number"># Frames <span class="help-tooltip" title="Frames on this night, summed over all bands (cameras).">?</span></th>
+            <th data-sort-attr="phot">Phot <span class="help-tooltip" title="🔭 opens photometry for this night. Y: a full photometry run exists for every telescope that observed; N: missing for at least one, or test runs only.">?</span></th>
+            <th data-sort-attr="fit">Fit <span class="help-tooltip" title="📈 opens the transit fit for this night. Y: a transit fit exists.">?</span></th>
+            <th data-sort-attr="note">Notes <span class="help-tooltip" title="Free-text note for this night. Click a cell to add or edit it.">?</span></th>
           </tr>
           <tr class="filter-row">
             <th><input type="text" data-col="date" placeholder="YYMMDD"></th>
@@ -460,9 +460,9 @@
         <a id="exofop-obslog-jobs" href="/jobs" style="display: none; font-size: 0.85rem;">To Jobs</a>
       </div>
       <div class="csv-wrap" id="exofop-obslog-wrap" style="display: none;">
-        <table data-no-resize id="exofop-obslog-table">
+        <table class="th-tips" data-no-resize id="exofop-obslog-table">
           <thead>
-            <tr><th>Planet</th><th>Telescope</th><th>Camera</th><th>Filter</th><th>Date (UT)</th><th>Frames</th><th>Status</th><th>Download</th></tr>
+            <tr><th>Planet <span class="help-tooltip" title="TOI, or TIC planet candidate, the observation was reported for.">?</span></th><th>Telescope <span class="help-tooltip" title="Telescope as reported on ExoFOP.">?</span></th><th>Camera <span class="help-tooltip" title="Camera as reported on ExoFOP.">?</span></th><th>Filter <span class="help-tooltip" title="Filter as reported on ExoFOP.">?</span></th><th>Date (UT) <span class="help-tooltip" title="Observation date reported on ExoFOP (UT).">?</span></th><th>Frames <span class="help-tooltip" title="Frame count reported on ExoFOP.">?</span></th><th>Status <span class="help-tooltip" title="In muscat-db (with the local frame count) or Not in database. N/A when presence could not be checked; hover the badge for why.">?</span></th><th>Download <span class="help-tooltip" title="For LCO telescopes not yet in muscat-db: queue a download of that night from the LCO archive.">?</span></th></tr>
           </thead>
           <tbody id="exofop-obslog-tbody"></tbody>
         </table>
@@ -1097,11 +1097,21 @@
         const table = document.createElement('table');
         table.setAttribute('data-no-resize', '');
         table.id = 'jwst-table';
+        table.className = 'th-tips';
+        const headerTips = {
+          "Program": "JWST program (proposal) ID.",
+          "Obs #": "Observation number within the program.",
+          "Grating/Grism": "Disperser used.",
+          "Event": "What the observation covers, e.g. transit, eclipse or phase curve.",
+          "Status": "Observation status in NExoList, e.g. executed or scheduled.",
+          "Duration (h)": "Observation duration in hours."
+        };
         const thead = document.createElement('thead');
         const headRow = document.createElement('tr');
         columns.forEach(col => {
           const th = document.createElement('th');
           th.textContent = col;
+          if (headerTips[col]) th.appendChild(window.headerHelp(headerTips[col]));
           headRow.appendChild(th);
         });
         thead.appendChild(headRow);
@@ -1216,11 +1226,20 @@
         const table = document.createElement('table');
         table.setAttribute('data-no-resize', '');
         table.id = 'spectra-table';
+        table.className = 'th-tips';
+        const headerTips = {
+          "Type": "Transmission or emission spectrum.",
+          "Min Wavelng (μm)": "Shortest wavelength covered (μm).",
+          "Max Wavelng (μm)": "Longest wavelength covered (μm).",
+          "# Points": "Number of spectral points.",
+          "Bibcode": "ADS bibcode of the publication."
+        };
         const thead = document.createElement('thead');
         const headRow = document.createElement('tr');
         columns.forEach(col => {
           const th = document.createElement('th');
           th.textContent = col;
+          if (headerTips[col]) th.appendChild(window.headerHelp(headerTips[col]));
           headRow.appendChild(th);
         });
         thead.appendChild(headRow);
@@ -1605,11 +1624,26 @@
         const table = document.createElement('table');
         table.setAttribute('data-no-resize', '');
         table.id = 'lamost-rv-table';
+        table.className = 'th-tips';
+        const headerTips = {
+          "BJD": "Barycentric Julian Date of the spectrum.",
+          "RV_B (km/s)": "Radial velocity from the blue arm of the LAMOST medium-resolution spectrum.",
+          "e_RV_B": "Uncertainty of RV_B (km/s).",
+          "RV_R (km/s)": "Radial velocity from the red arm.",
+          "e_RV_R": "Uncertainty of RV_R (km/s).",
+          "SNR_B": "Signal-to-noise ratio of the blue-arm spectrum.",
+          "SNR_R": "Signal-to-noise ratio of the red-arm spectrum.",
+          "Teff (K)": "Effective temperature from LAMA (Li et al. 2024).",
+          "logg": "Surface gravity (log g, cgs) from LAMA.",
+          "[Fe/H]": "Metallicity from LAMA.",
+          "vsini (km/s)": "Projected rotational velocity from LAMA."
+        };
         const thead   = document.createElement('thead');
         const headRow = document.createElement('tr');
         columns.forEach(col => {
           const th = document.createElement('th');
           th.textContent = col;
+          if (headerTips[col]) th.appendChild(window.headerHelp(headerTips[col]));
           headRow.appendChild(th);
         });
         thead.appendChild(headRow);
@@ -1698,11 +1732,11 @@
   </div>
 
   <div class="csv-wrap">
-  <table data-no-resize id="targets-list">
+  <table class="th-tips" data-no-resize id="targets-list">
     <thead>
       <tr>
-        <th data-sort-attr="name">Normalized Name</th>
-        <th data-sort-attr="count" data-sort-type="number">Datasets</th>
+        <th data-sort-attr="name">Normalized Name <span class="help-tooltip" title="Name that every OBJECT spelling of a target is grouped under. Opens the target page.">?</span></th>
+        <th data-sort-attr="count" data-sort-type="number">Datasets <span class="help-tooltip" title="Number of datasets: nights per instrument with frames of this target.">?</span></th>
         <th style="width:1px;"></th>
       </tr>
     </thead>

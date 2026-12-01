@@ -595,9 +595,9 @@ def test_ephemeris_disclosure_triangles_use_standard_size():
 def test_ephemeris_csv_preview_labels_notes_and_centers_dialog():
     html = _read_template("ephemeris.html")
 
-    assert "<th>New epoch</th>" in html
+    assert re.search(r"<th>New epoch\s*<", html)
     assert "<th>Note</th>" in html
-    assert "<th>Page epoch</th>" not in html
+    assert not re.search(r"<th>Page epoch\s*<", html)
     assert 'id="transit-csv-instrument"' in html
     assert "instrument: instrument" in html
     assert "const instrument = document.getElementById('transit-csv-instrument').value.trim()" in html
@@ -888,7 +888,7 @@ def test_ephemeris_dataset_target_column_only_shows_for_multiple_unique_targets(
 def test_ephemeris_dataset_table_epochs_follow_selected_reference_ephemeris():
     html = _read_template("ephemeris.html")
 
-    assert 'E=0 is the chosen planetary reference epoch">Epoch</th>' in html
+    assert re.search(r'<th[^>]*>Epoch\s*<span[^>]*title="E=0 is the chosen planetary reference epoch\.', html)
 
     render_table = _function_body(html, "renderDatasetsTable")
     assert "const epoch = planetEpochForTC(pl, Number(item.tc))" in render_table

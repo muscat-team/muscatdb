@@ -72,6 +72,8 @@ def test_search_resolves_the_target_and_groups_frames_by_night(page, archive):
     assert query["pagination_style"] == ["cursor"]
 
     known, new = page.locator("#frames-groups details.lco-dataset").all()
+    page.locator('#frames-groups th .help-tooltip[data-tip^="LCO reduction level"]').first.hover()
+    expect(page.locator("#th-tip")).to_contain_text("LCO reduction level")
     expect(known.locator("summary")).to_contain_text("Dataset date: 2026-10-03")
     expect(known.locator("summary")).to_contain_text("already in muscat-db (1 frame)")
     expect(new.locator("summary")).to_contain_text("Dataset date: 2026-10-09")

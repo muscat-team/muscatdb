@@ -34,14 +34,14 @@
 
   {% if targets %}
   <div class="csv-wrap">
-  <table id="project-targets-table">
+  <table class="th-tips" id="project-targets-table">
     <thead>
       <tr>
         <th style="width:1px; color: var(--text-dim);">#</th>
         <th data-sort-attr="normName" data-sort-type="string">Normalized Target</th>
-        <th data-sort-attr="photDone" data-sort-type="number" title="Datasets with full photometry (see /target)">Photometry done</th>
-        <th data-sort-attr="fitDone" data-sort-type="number" title="Datasets with a transit fit (see /target)">Transit fit done</th>
-        <th>TTV</th>
+        <th data-sort-attr="photDone" data-sort-type="number">Photometry done <span class="help-tooltip" title="Number of datasets for this target with full photometry.">?</span></th>
+        <th data-sort-attr="fitDone" data-sort-type="number">Transit fit done <span class="help-tooltip" title="Number of datasets for this target with a transit fit.">?</span></th>
+        <th>TTV <span class="help-tooltip" title="Whether a transit-timing variation fit exists for this target. The clock opens the ephemeris page.">?</span></th>
         <th style="width:1px;">Actions</th>
       </tr>
     </thead>

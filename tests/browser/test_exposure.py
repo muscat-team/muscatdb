@@ -33,6 +33,8 @@ def test_calculate_gives_a_safe_exposure_per_band(page):
     assert resp.value.json()["ok"]
     results = _results(page)
     assert sorted(results) == sorted(MAGS)
+    page.locator('#results-table th .help-tooltip[data-tip^="Predicted counts"]').first.hover()
+    expect(page.locator("#th-tip")).to_contain_text("Predicted counts")
     for band, cells in results.items():
         assert cells[0] == f"{float(MAGS[band]):.2f}"
         assert float(cells[1]) > 0  # exposure (s)

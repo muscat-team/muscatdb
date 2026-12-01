@@ -16,8 +16,8 @@
   </div>
   <p class="hint target-lco-report-help"><strong>Reported on ExoFOP:</strong> a matching instrument, site and night (±1 day). This does not identify a particular request.</p>
   <div class="csv-wrap">
-    <table id="target-lco-table" hidden data-no-resize>
-      <thead><tr><th>Night</th><th title="FITS OBJECT values reported by the archive">Object</th><th>Instrument</th><th>Site</th><th>Telescope</th><th>Filters</th><th>Frames</th><th>Exposure (s)</th><th>Proposal</th><th>Request ID</th><th>Access</th><th>In muscat-db</th><th>Reported on ExoFOP</th><th>Action</th></tr></thead>
+    <table class="th-tips" id="target-lco-table" hidden data-no-resize>
+      <thead><tr><th>Night <span class="help-tooltip" title="Observing night of the request.">?</span></th><th>Object <span class="help-tooltip" title="FITS OBJECT values reported by the archive.">?</span></th><th>Instrument</th><th>Site</th><th>Telescope</th><th>Filters</th><th>Frames <span class="help-tooltip" title="Science frames (reduction level 91) of this request in the archive.">?</span></th><th>Exposure (s) <span class="help-tooltip" title="Exposure times used in the request.">?</span></th><th>Proposal <span class="help-tooltip" title="LCO proposal the request was made under.">?</span></th><th>Request ID <span class="help-tooltip" title="LCO request the frames belong to.">?</span></th><th>Access <span class="help-tooltip" title="Proprietary: still in the proposal&#x27;s proprietary period, so your LCO token needs access to download. Otherwise public or unspecified.">?</span></th><th>In muscat-db <span class="help-tooltip" title="Yes: this night is in muscat-db. Partial (n): n of its frames are. No: none.">?</span></th><th>Reported on ExoFOP <span class="help-tooltip" title="Yes: ExoFOP has a report with a matching instrument, site and night (±1 day); it does not identify a particular request. Unknown when ExoFOP could not be checked.">?</span></th><th>Action <span class="help-tooltip" title="Download queues the request from the LCO archive. 🔭 opens photometry for frames already in muscat-db.">?</span></th></tr></thead>
       <tbody></tbody>
     </table>
   </div>
