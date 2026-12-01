@@ -605,17 +605,14 @@ def test_tag_page_shows_phot_fit_done_and_ttv_link(mock_db, monkeypatch):
 
     html = TestClient(app).get("/tag?name=FollowUp").text
 
-    assert ">Photometry done<" in html
-    assert ">Transit fit done<" in html
-    assert ">TTV<" in html
+    headers = re.findall(r"<th\b[^>]*>\s*([^<]+?)\s*<", html)
+    assert {"Photometry done", "Transit fit done", "TTV"}.issubset(headers)
     assert 'data-phot-done="1"' in html
     assert 'data-fit-done="0"' in html
     assert 'data-ttv-done="True"' in html
     assert 'href="/ephemeris?targets=TESTOBJ"' in html
     assert 'title="TTV fit exists">Y</span>' in html
-    assert ">Dates<" not in html
-    assert ">Ndataset<" not in html
-    assert ">Filters<" not in html
+    assert {"Dates", "Ndataset", "Filters"}.isdisjoint(headers)
     assert 'id="nframe-filter"' not in html
 
 
