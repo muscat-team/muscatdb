@@ -369,11 +369,14 @@ class TestEndpoints:
         assert restore.status_code == 400 and "nothing to restore" in restore.json()["error"]
 
 
-def test_transit_fit_records_each_copied_selection_across_restore(run_dir, tmp_path, monkeypatch):
+@pytest.mark.parametrize(("ensemble", "weighting"), [
+    ("bright", "flux"), ("greedy", "broeg"), (None, "unequal"),
+])
+def test_transit_fit_records_each_copied_selection_across_restore(run_dir, tmp_path, monkeypatch, ensemble, weighting):
     import numpy as np
     from muscat_db import transit_fit as fit
 
-    fields = {}
+    fields = {"__meta__": json.dumps({"comp_ensemble": ensemble})} if ensemble else {}
     for band in ("gp", "rp"):
         for key, value in {
             "aperture": 0, "aper_radii": [4., 6.], "aper_unit": "px",
@@ -396,7 +399,7 @@ def test_transit_fit_records_each_copied_selection_across_restore(run_dir, tmp_p
     assert applied[GP_CSV] == dict(source="Custom", comparisons=[3, 5], aperture=1,
                                    aper_radius=6., aper_unit="px", weighting="equal")
     assert applied[RP_CSV] == dict(source="Pipeline", comparisons=[1, 2], aperture=0,
-                                   aper_radius=4., aper_unit="px", weighting="broeg")
+                                   aper_radius=4., aper_unit="px", weighting=weighting)
     monkeypatch.setattr(pp, "_run_sync", _fake_clip(run_dir))
     assert pp.postprocess(INST, DATE, TARGET, RUN, 5., 2, 5, apply=True)["ok"]
     assert snapshot("clipped") == applied

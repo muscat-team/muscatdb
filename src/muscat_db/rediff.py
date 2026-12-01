@@ -204,9 +204,23 @@ def _band_selection(csv: Path, band: str, cube) -> dict | None:
     if not indices.size:
         return None
     normalized = weights[indices] / weights[indices].sum()
+    weighting = "equal"
+    if not np.allclose(normalized, normalized[0]):
+        # Historical cubes can retain the weights without naming their ensemble.
+        weighting = "unequal"
+        if "__meta__" in cube.files:
+            try:
+                meta = json.loads(cube["__meta__"].item())
+            except (TypeError, ValueError):
+                meta = None
+            if isinstance(meta, dict):
+                if meta.get("comp_ensemble") == "bright":
+                    weighting = "flux"
+                elif meta.get("comp_ensemble") == "greedy":
+                    weighting = "broeg"
     return {"source": "Pipeline", "comparisons": cube[f"{band}__star_ids"][indices].tolist(),
             "aperture": aperture, "aper_radius": float(cube[f"{band}__aper_radii"][aperture]),
-            "aper_unit": unit, "weighting": "equal" if np.allclose(normalized, normalized[0]) else "broeg"}
+            "aper_unit": unit, "weighting": weighting}
 
 
 def _state(rdir: Path) -> dict:

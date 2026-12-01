@@ -1162,8 +1162,8 @@ def test_fit_shows_saved_selection_and_handles_legacy_results(page, extra_fit_ru
 
     source = live_server.root / "prose/muscat3/261001/_runs/TOI-1000" / RUN_ID
     cube = source / "TOI-1000_muscat3_gp_261001_flux_datacube.npz"
-    np.savez(cube, __bands__=["gp"], gp__aper_unit="px", gp__aperture=0,
-             gp__aper_radii=[4.], gp__star_ids=[0, 7], gp__target_index=0, gp__weights=[[0., 1.]])
+    np.savez(cube, __bands__=["gp"], __meta__='{"comp_ensemble":"bright"}', gp__aper_unit="px", gp__aperture=0,
+             gp__aper_radii=[4.], gp__star_ids=[0, 7, 8], gp__target_index=0, gp__weights=[[0., .8, .2]])
     try:
         metadata = extra_fit_run / "meta.yaml"
         saved = yaml.safe_load(metadata.read_text())
@@ -1171,7 +1171,7 @@ def test_fit_shows_saved_selection_and_handles_legacy_results(page, extra_fit_ru
                                                     aperture=1, aper_radius=6., aper_unit="px", weighting="equal")}
         metadata.write_text(yaml.safe_dump(saved))
         page.goto(f"{URL}&run=fit-extra")
-        expect(page.locator(".csv-card", has_text=CSVS[0])).to_contain_text("Pipeline · stars 7 · aperture 4 px")
+        expect(page.locator(".csv-card", has_text=CSVS[0])).to_contain_text("Pipeline · stars 7, 8 · aperture 4 px · flux weights")
         details = page.locator("details", has=page.get_by_text("Photometry used by this fit", exact=True))
         details.locator("summary").click()
         expect(details).to_contain_text(f"{CSVS[0]} · Custom · stars 3, 5 · aperture 6 px · equal weights")
