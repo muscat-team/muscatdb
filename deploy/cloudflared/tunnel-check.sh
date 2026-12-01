@@ -9,9 +9,8 @@
 #   1. cloudflared's local readiness endpoint answers 200 (it answers 503 while
 #      the tunnel has no connection to Cloudflare's edge).
 #   2. With TUNNEL_PUBLIC_URL set, the public hostname redirects to the team's
-#      *.cloudflareaccess.com login. Anything else means the hostname is served
-#      without the Access login in front. nginx still refuses a request with no
-#      valid JWT, but Access is then no longer doing its part.
+#      *.cloudflareaccess.com login. Report a failed request separately from an unexpected
+#      HTTP response so operators can diagnose intermittent connectivity.
 #
 # Alerts Slack (deploy/notify-slack.sh) only when the state changes -- a new
 # problem, a different problem, or recovery -- never on every run. The state
@@ -34,7 +33,7 @@ alert() {
 }
 
 # Stable keys decide whether the state changed; the details only go in the
-# message, so a code flapping between 000 and 503 does not re-alert.
+# message, so repeated failures of the same kind do not re-alert.
 keys=()
 details=()
 
@@ -45,22 +44,38 @@ if [ "$code" != "200" ]; then
 fi
 
 if [ -n "$PUBLIC_URL" ]; then
-  read -r pcode location < <(curl -s -o /dev/null -w '%{http_code} %{redirect_url}\n' -m 10 "$PUBLIC_URL")
-  host="${location#*://}"
-  host="${host%%/*}"
-  host="${host%%:*}"
-  host="$(printf '%s' "$host" | tr '[:upper:]' '[:lower:]')"
-  case "$pcode" in
-    301|302|303|307) ;;
-    *) host="" ;;
-  esac
-  case "$host" in
-    *.cloudflareaccess.com) ;;
-    *)
-      keys+=("public-not-behind-access")
-      details+=("public hostname not behind Cloudflare Access: ${PUBLIC_URL} answered ${pcode}${location:+ -> ${location}}")
-      ;;
-  esac
+  curl_status=0
+  probe="$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}\n%header{location}\n%{errormsg}' -m 10 "$PUBLIC_URL")" || curl_status=$?
+  read -r pcode location <<< "$probe"
+  if [ "$curl_status" -eq 0 ]; then
+    host="${location#*://}"
+    host="${host%%/*}"
+    host="${host%%:*}"
+    host="$(printf '%s' "$host" | tr '[:upper:]' '[:lower:]')"
+    case "$pcode" in
+      301|302|303|307) ;;
+      *) host="" ;;
+    esac
+    case "$host" in
+      *.cloudflareaccess.com) ;;
+      *)
+        keys+=("public-unexpected-response")
+        details+=("expected Cloudflare Access login redirect from ${PUBLIC_URL}, got HTTP ${pcode}${location:+ -> ${location}}")
+        ;;
+    esac
+  else
+    transfer_details="${probe#*$'\n'}"
+    # curl can leave redirect_url empty when the body transfer fails.
+    location="${location:-${transfer_details%%$'\n'*}}"
+    if [[ "$pcode" =~ ^[1-5][0-9][0-9]$ ]]; then
+      keys+=("public-incomplete-response")
+      failure="incomplete response from ${PUBLIC_URL}, got HTTP ${pcode}${location:+ -> ${location}}"
+    else
+      keys+=("public-request-failed")
+      failure="public request failed for ${PUBLIC_URL}"
+    fi
+    details+=("${failure} (curl ${curl_status}: ${transfer_details#*$'\n'})")
+  fi
 fi
 
 current="ok"

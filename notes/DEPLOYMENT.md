@@ -395,7 +395,9 @@ match on the page, not the path.
    */5 * * * * TUNNEL_PUBLIC_URL=https://<hostname>/ bash $MUSCATDB_ROOT/deploy/cloudflared/tunnel-check.sh >> $MUSCATDB_ROOT/logs/tunnel-check.log 2>&1
    ```
    It alerts Slack on a change of state only (down, a different problem,
-   recovered).
+   recovered). A failed public request includes curl's exit code and error
+   text in Slack and the cron log. An unexpected HTTP response includes the
+   status and any redirect destination. The local readiness check runs separately.
 8. **Verify, team only**, before any collaborator email goes on the allowlist:
    - an unknown email (on the policy, mapped to no user) gets the "no MuSCAT-DB
      account" page; a mapped non-admin sees what `access explain <user>` says.
