@@ -4261,6 +4261,10 @@
   function applyTTVRunSnapshot(snapshot) {
     if (!snapshot || typeof snapshot !== 'object') return;
     const combinedKey = getCombinedStorageKey();
+    if (snapshot.imported_selection) {
+      const defaults = Object.fromEntries(combinedDatasets.map(d => [datasetStateKey(d), false]));
+      snapshot = {...snapshot, checked_datasets: {...defaults, ...snapshot.checked_datasets}};
+    }
     applyViewStateToStorage(snapshot, combinedKey);
     loadManualPlanets();
     renderPlanetCards(combinedPlanets, combinedRefEphem);

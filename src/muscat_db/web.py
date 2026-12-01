@@ -885,11 +885,12 @@ def import_staging_ephemeris(request: Request, targets: list[str] = Body(), run:
             _staging_import_user(request, "ttv_fit")
             if run not in staging_imports.available_products(user, "_", "_", targets[0], "ttv_fit"):
                 raise FileNotFoundError
+        fit_runs = {}
         for rows in fits:
             for args in rows:
-                staging_imports.import_product(user, *args)
+                fit_runs[args] = staging_imports.import_product(user, *args)
         if run:
-            selected = staging_imports.import_product(user, "_", "_", targets[0], run, "ttv_fit")
+            selected = staging_imports.import_product(user, "_", "_", targets[0], run, "ttv_fit", fit_runs=fit_runs)
     except FileNotFoundError:
         raise HTTPException(404, "Timing data unavailable")
     except ValueError as exc:
@@ -3124,7 +3125,7 @@ def photometry_page(inst: str = "", date: str = "", target: str = "", site: str 
     target_norm_name = _normalize_target_name(route_target, _get_norm_name_overrides(db)) if route_target else ""
     resp = _render(
         "photometry.html",
-        staging_raw_available=staging_imports.raw_inputs_available(inst, date, target, sel_run or "") if os.environ.get("MUSCAT_STAGING_SOURCE_DB") else None,
+        staging_raw_available=staging_imports.raw_inputs_available(inst, date, target, sel_run or "", _CURRENT_USER.get()) if os.environ.get("MUSCAT_STAGING_SOURCE_DB") else None,
         instruments=list(INSTRUMENTS),
         sel_inst=inst, sel_date=date, sel_target=route_target,
         target_norm_name=target_norm_name,

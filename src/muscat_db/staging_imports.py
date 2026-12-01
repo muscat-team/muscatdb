@@ -14,6 +14,7 @@ import tempfile
 import yaml
 
 from muscat_db import access_groups, database, jobs, photometry, product_record, ref_time, staging_access, transit_fit
+from muscat_db._optimize_helper import DONE_MARKER
 from muscat_db.access import NightVisibility
 from muscat_db.product_visibility import ProductVisibility
 
@@ -69,8 +70,14 @@ def _snapshot_files(source: Path) -> dict[Path, tuple[int, int, int, int]]:
         if (source / name).exists():
             paths.add(Path(name))
     out = source / "out"
-    if out.is_symlink() or not out.is_dir() or not (out / "summary.csv").is_file():
-        raise ValueError("Fit has no completed summary")
+    if out.is_symlink() or not out.is_dir():
+        raise ValueError("Fit has no output directory")
+    if not (out / "summary.csv").is_file():
+        log = source / "timer-fit.log"
+        if not (out / "fit.png").is_file() or log.is_symlink() or not log.is_file():
+            raise ValueError("Fit has no completed result")
+        if DONE_MARKER not in jobs.tail(log):
+            raise ValueError("Optimize-only fit has not finished")
     paths.update(Path("out") / p.name for p in out.iterdir() if p.is_file())
     return _stamps(source, paths)
 
@@ -206,7 +213,7 @@ def _files(level, source, inst, target, run):
         return _stamps(source, paths)
     prefix = jobs.target_dir_name(target) + "_" + inst + "_"
     paths = {Path(p.name) for p in source.iterdir() if p.is_file() and p.name.startswith(prefix)
-             and p.suffix.lower() in {".csv", ".png", ".gif", ".json"}}
+             and p.suffix.lower() in {".csv", ".png", ".gif", ".json", ".npz"}}
     if not any(p.suffix == ".csv" for p in paths):
         raise FileNotFoundError
     if run:
@@ -241,7 +248,33 @@ def available_products(user, inst, date, target, level="transit_fit"):
     return runs
 
 
-def import_product(user, inst, date, target, run, level="transit_fit"):
+def _translate_timing_selection(directory, fit_runs):
+    meta = directory / "meta.yaml"
+    if not meta.is_file():
+        return
+    settings = yaml.safe_load(meta.read_bytes()) or {}
+    snapshot = (settings.get("options") or {}).get("input_snapshot") or {}
+    checked = snapshot.get("checked_datasets")
+    if not isinstance(checked, dict):
+        return
+    translated = {}
+    for (inst, date, target, run), local in fit_runs.items():
+        # Web jobs can keep spaces in their target. Orphan fits use the directory spelling.
+        compact = jobs.target_dir_name(target)
+        local_key = "|".join((compact, inst, date, local))
+        for spelling in {target, compact}:
+            source_key = "|".join((spelling, inst, date, run))
+            for key, value in checked.items():
+                if key == source_key or key.startswith(source_key + "|"):
+                    translated[local_key + key[len(source_key):]] = value
+                elif key == "-".join((spelling, inst, date, run)):
+                    translated[local_key] = value
+    snapshot["checked_datasets"] = translated
+    snapshot["imported_selection"] = True
+    meta.write_text(yaml.safe_dump(settings))
+
+
+def import_product(user, inst, date, target, run, level="transit_fit", *, fit_runs=None):
     """Publish a versioned product under the normal pipeline's staging directory."""
     root, source = _product_path(level, inst, date, target, run)
     dest_root = Path(os.environ[_DEST_DIR[level]]).resolve(strict=True)
@@ -285,6 +318,9 @@ def import_product(user, inst, date, target, run, level="transit_fit"):
         columns = [c for c in (summaries[0] if summaries else {}) if c != "id"]
         (copy / "_product.json").write_text(json.dumps(record, sort_keys=True))
         files["_product.json"] = hashlib.sha256((copy / "_product.json").read_bytes()).hexdigest()
+        if fit_runs is not None and "meta.yaml" in files:
+            _translate_timing_selection(copy, fit_runs)
+            files["meta.yaml"] = hashlib.sha256((copy / "meta.yaml").read_bytes()).hexdigest()
         fingerprint = hashlib.sha256(json.dumps([run, files], sort_keys=True).encode()).hexdigest()
         name = f"production-{fingerprint[:20]}"
         if level == "ttv_fit":
@@ -361,20 +397,39 @@ def timing_fits(user, target):
             continue
         for run in runs:
             _, source = _product_path("transit_fit", inst, date, obj, run)
-            if transit_fit._detect_run_type(source) == "full":
+            if (source / "out/summary.csv").is_file() and transit_fit._detect_run_type(source) == "full":
                 fits.append((inst, date, obj, run))
     return fits
 
 
-def raw_inputs_available(inst, date, target, run):
+def staging_frames_available(inst, date, target, user):
+    """Require all catalogued target frames to be authorized, staged and on disk."""
+    where = "instrument=? AND obsdate=? AND replace(object,' ','')=? COLLATE NOCASE"
+    query = f"SELECT ccd,filename,proposal_id FROM frames WHERE {where}"
+    args = (inst, date, jobs.target_dir_name(target))
+    try:
+        src_db = Path(os.environ["MUSCAT_STAGING_SOURCE_DB"]).resolve(strict=True)
+        with closing(sqlite3.connect(src_db.as_uri() + "?mode=ro", uri=True)) as prod:
+            prod.execute("BEGIN")
+            grants, _ = _production_visibility(prod, src_db, user)
+            visible, params = grants.sql_visible()
+            if prod.execute(f"SELECT 1 FROM frames WHERE {where} AND NOT ({visible}) LIMIT 1",
+                            (*args, *params)).fetchone():
+                return False
+            expected = set(prod.execute(query, args))
+        with database.get_conn(readonly=True) as stage:
+            staged = set(stage.execute(query, args))
+        raw = photometry.raw_data_dir(inst, date)
+        return bool(expected and expected == staged and all(
+            ref_time.find_frame_file(raw, Path(name).name) for _, name, _ in expected
+        ))
+    except (KeyError, OSError, sqlite3.Error, database.CatalogUnavailableError):
+        return False
+
+
+def raw_inputs_available(inst, date, target, run, user):
     if inst not in photometry.INSTRUMENTS or not photometry.valid_date(date) or not run.startswith("production-"):
         return None
     if not (photometry.run_output_dir(inst, date, target, run) / "production-import.json").is_file():
         return None
-    with database.get_conn(readonly=True) as conn:
-        files = {Path(r[0]).name for r in conn.execute(
-            "SELECT filename FROM frames WHERE instrument=? AND obsdate=? AND replace(object,' ','')=?",
-            (inst, date, jobs.target_dir_name(target)),
-        )}
-    raw = photometry.raw_data_dir(inst, date)
-    return bool(files and raw.is_dir() and all(ref_time.find_frame_file(raw, name) for name in files))
+    return staging_frames_available(inst, date, target, user)

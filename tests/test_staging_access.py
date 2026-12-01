@@ -241,6 +241,8 @@ def test_photometry_and_ephemeris_imports_use_production_provenance(catalogs, mo
     csv = "TOI-1_muscat3_g_261130.csv"
     (night / csv).write_text("time,flux\n1,1\n")
     (night / "TOI-1_muscat3_g_261130_ref.png").write_bytes(b"ref")
+    cube = "TOI-1_muscat3_261130_flux_datacube.npz"
+    (night / cube).write_bytes(b"cube")
     (night / "OTHER_muscat3_g_261130.csv").touch()
     upstream = night / "_runs/TOI-1/up"
     upstream.mkdir(parents=True)
@@ -261,6 +263,7 @@ def test_photometry_and_ephemeris_imports_use_production_provenance(catalogs, mo
     product_record.write_record(fit, product_record.build_record("transit_fit", author="observer", inputs=[unpinned]))
     harmonic = directories["TTV"][0] / "TOI-1/_runs/test"
     harmonic.mkdir(parents=True)
+    (harmonic / "meta.yaml").write_text("options: {input_snapshot: {checked_datasets: {'TOI-1|muscat3|261130|a': false}}}")
     (harmonic / "samples.csv.gz").write_bytes(b"sample")
     (harmonic / "data.csv").write_text("epoch,tc\n0,2460123.5")
     product_record.write_record(harmonic, product_record.build_record("ttv_fit", author="observer", inputs=[
@@ -276,12 +279,13 @@ def test_photometry_and_ephemeris_imports_use_production_provenance(catalogs, mo
     assert result.status_code == 200, result.text
     run = parse_qs(urlsplit(result.json()["url"]).query)["run"][0]
     imported = directories["PROSE"][1] / "muscat3/261130/_runs/TOI-1" / run
+    assert (imported / cube).read_bytes() == b"cube"
     assert (imported / csv).read_bytes() == (night / csv).read_bytes()
     assert (imported / "TOI-1_muscat3_g_261130_ref.png").read_bytes() == b"ref"
     assert not (imported / "OTHER_muscat3_g_261130.csv").exists()
-    assert staging_imports.raw_inputs_available("muscat3", "261130", "TOI-1", run)
+    assert staging_imports.raw_inputs_available("muscat3", "261130", "TOI-1", run, "ann")
     (raw / "one.fits").unlink()
-    assert not staging_imports.raw_inputs_available("muscat3", "261130", "TOI-1", run)
+    assert not staging_imports.raw_inputs_available("muscat3", "261130", "TOI-1", run, "ann")
     with database.get_conn(str(stage), readonly=True) as conn:
         assert conn.execute("SELECT filename FROM frames").fetchall() == [("one.fits",)]
 
@@ -298,6 +302,9 @@ def test_photometry_and_ephemeris_imports_use_production_provenance(catalogs, mo
     assert (local_ttv / "data.csv").read_bytes() == (harmonic / "data.csv").read_bytes()
     [local_fit] = (directories["TIMER"][1] / "muscat3/261130/TOI-1").iterdir()
     assert (local_fit / "out/summary.csv").read_bytes() == (fit / "out/summary.csv").read_bytes()
+    import yaml
+    restored = yaml.safe_load((local_ttv / "meta.yaml").read_text())["options"]["input_snapshot"]
+    assert restored["checked_datasets"] == {f"TOI-1|muscat3|261130|{local_fit.name}": False}
     entry, = product_record.read_record(local_fit)["inputs"]
     assert entry["pinned"]["inputs"] == [{"kind": "upload", "target": "TOI-1", "staging_source": True}]
     assert client.post(endpoint, json=payload, headers=ann).json() == synced.json()
@@ -313,3 +320,39 @@ def test_photometry_and_ephemeris_imports_use_production_provenance(catalogs, mo
     dataset, = info.json()["datasets"]
     assert dataset["run_id"] == local_fit.name
     assert web._get_run_fitted_params("muscat3", "261130", "TOI-1", local_fit.name)["b"]["tc"] == 2460123.5
+
+
+def test_completed_optimize_only_import(tmp_path):
+    from pathlib import Path
+    from muscat_db import staging_imports
+    from muscat_db._optimize_helper import DONE_MARKER
+
+    (tmp_path / "out").mkdir()
+    (tmp_path / "out/fit.png").touch()
+    (tmp_path / "fit.yaml").write_text("data: {g: {file: curve.csv}}")
+    (tmp_path / "sys.yaml").touch()
+    (tmp_path / "curve.csv").touch()
+    with pytest.raises(ValueError):
+        staging_imports._snapshot_files(tmp_path)
+    (tmp_path / "timer-fit.log").write_text(DONE_MARKER + " in 3 seconds")
+    assert Path("out/fit.png") in staging_imports._snapshot_files(tmp_path)
+
+
+def test_partial_proposal_rerun_refused(catalogs, monkeypatch, tmp_path):
+    from muscat_db import photometry
+
+    prod, stage = catalogs
+    monkeypatch.setattr(photometry, "raw_data_dir", lambda *args: tmp_path)
+    (tmp_path / "one.fits").touch()
+    with database.get_conn(str(prod)) as conn:
+        conn.execute("INSERT INTO group_grants(groupname,proposal_id) VALUES ('user:ann','P')")
+        conn.executemany("INSERT INTO frames(instrument,obsdate,ccd,filename,object,proposal_id) "
+                         "VALUES ('muscat3','261130',1,?,'TOI-1',?)", [("one","P"),("two","Q")])
+        conn.commit()
+    with database.get_conn(str(stage)) as conn:
+        conn.execute("INSERT INTO frames(instrument,obsdate,ccd,filename,object,proposal_id) "
+                     "VALUES ('muscat3','261130',1,'one','TOI-1','P')")
+        conn.commit()
+    monkeypatch.setattr(photometry, "_detect_process_running", lambda *a: pytest.fail("reached launch"))
+    result = photometry.start_run("muscat3", "261130", "TOI-1", user_name="ann")
+    assert not result["ok"] and "production frames" in result["error"]
