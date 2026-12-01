@@ -100,7 +100,10 @@ def test_run_overrides_stale_telescope(page, sinistro_night, unit, stale):
 def test_run_overrides_stale_mode(page, sinistro_night):
     # tel06-default is a central_2k_2x2 run, so a leftover full_frame mode
     # filter must not hide it behind a "run not found" message.
+    page.add_init_script("""localStorage.setItem('phot:options:sinistro:261003:TOI-1000',
+        JSON.stringify({_v: 3, mode: 'full_frame'}));""")
     page.goto(f'{sinistro_night}&run=tel06-default&mode=full_frame')
+    expect(page.locator('#opt-mode')).to_have_value('central_2k_2x2')
     expect(page.locator('a.csv-link').first).to_have_attribute('href', re.compile('tel06_ip_261003.csv'))
     expect(page.get_by_role('link', name='elp · 1m0-06', exact=True)).to_have_class(re.compile(r'\bactive\b'))
 

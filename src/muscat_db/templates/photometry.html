@@ -1221,6 +1221,7 @@
   {% if active_scope %}
   if (siteSel) siteSel.value = {{ run_defaults.site|tojson }};
   if (telescopeSel) telescopeSel.value = {{ run_defaults.telescope|tojson }};
+  {% if run_defaults.mode %}if (modeSel) modeSel.value = {{ run_defaults.mode|tojson }};{% endif %}
   {% endif %}
 
   // Apply URL parameter overrides (e.g., ?overwrite=false overrides localStorage)
