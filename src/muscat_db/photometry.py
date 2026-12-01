@@ -896,6 +896,86 @@ def _telescope_token_to_value(digits: str | None, inst: str = "sinistro") -> str
     return f"{prefix}-{digits}"
 
 
+def telescope_filename_re(inst: str) -> re.Pattern:
+    """Filename-prefix regex for an instrument's TELESCOP-style unit token,
+    e.g. ``cpt1m010-`` for sinistro (``1m0``) or ``ogg0m406-`` for sbig/qhy600
+    (``0m4``)."""
+    prefix = re.escape(_TELESCOPE_PREFIX.get(inst, "1m0"))
+    return re.compile(rf"^[a-z]{{3}}{prefix}(\d{{2}})-")
+
+
+def observed_bands(inst: str, date: str, target: str, site: str = "", telescope: str = "") -> list[str]:
+    """``--bands`` tokens that the obslog has frames in for this night and target.
+
+    On a multi-site instrument a chosen ``site`` and ``telescope`` narrow the
+    frames by filename prefix (``elp1m008-``), because two telescopes on one
+    night can use different filters. Returns ``[]`` when the obslog has no
+    filters for the night or cannot be read, so the caller keeps its bands.
+    """
+    try:
+        with database.get_conn(database.db_path(), readonly=True) as conn:
+            rows = conn.execute(
+                "SELECT filter, filename FROM frames WHERE instrument = ? AND obsdate = ? AND object = ? "
+                "AND filter IS NOT NULL AND filter != ''",
+                (inst, date, target),
+            ).fetchall()
+    except (sqlite3.Error, OSError):
+        logger.warning("could not read the obslog filters for %s/%s/%s", inst, date, target, exc_info=True)
+        return []
+    site = (site or "").strip().lower()
+    unit = (telescope or "").strip().lower().rsplit("-", 1)[-1]
+    if inst in MULTISITE_INSTRUMENTS and (site or unit):
+        tel_re = telescope_filename_re(inst)
+
+        def chosen(filename: str | None) -> bool:
+            name = (filename or "").lower()
+            match = tel_re.match(name)
+            return name.startswith(site) and (not unit or (match is not None and match.group(1) == unit))
+
+        rows = [row for row in rows if chosen(row[1])]
+    return bands_from_filters(sorted({row[0] for row in rows}))
+
+
+def with_observed_bands(inst: str, date: str, target: str, options: dict | None) -> tuple[dict, str | None]:
+    """Limit a launch's bands to those with frames: ``(options, error)``.
+
+    prose2 counts a requested band with no frames as a failed band, so the run
+    would end in PARTIAL FAILURE (#513). Without ``bands`` the launch takes the
+    bands observed for this night, target and chosen telescope. Requested bands
+    with no frames are dropped, and the launch is refused only when none is
+    left. When the obslog has no filters for the night, ``options`` is returned
+    unchanged.
+    """
+    options = dict(options or {})
+    o = normalize_run_options(options)
+    multisite = inst in MULTISITE_INSTRUMENTS
+    site = (o.get("site") or "") if multisite else ""
+    telescope = (o.get("telescope") or "") if multisite else ""
+    observed = observed_bands(inst, date, target, site, telescope)
+    if not observed:
+        return options, None
+    if "bands" not in options:
+        options["bands"] = observed
+        return options, None
+    requested = o["bands"]
+    if not requested:
+        return options, None  # validate_run_options reports the empty selection
+    kept = [b for b in requested if _FILTER_BAND_ALIAS.get(b, b) in observed]
+    if not kept:
+        scope = " on " + " ".join(p for p in (site, telescope) if p) if site or telescope else ""
+        return options, (
+            f"no frames in {', '.join(requested)} for {target} on {date}{scope}; "
+            f"observed bands: {', '.join(observed)}"
+        )
+    if len(kept) < len(requested):
+        logger.info(
+            "%s/%s/%s: dropping requested bands with no frames: %s",
+            inst, date, target, ", ".join(b for b in requested if b not in kept),
+        )
+    options["bands"] = kept
+    return options, None
+
+
 def empty_outputs() -> dict:
     """What :func:`list_outputs` returns for a target with no products."""
     return {
@@ -2365,6 +2445,9 @@ def start_run(
         return {"ok": False, "error": "date must be 6-digit yymmdd"}
     if not (target or "").strip():
         return {"ok": False, "error": "target is required"}
+    options, err = with_observed_bands(inst, date, target, options)
+    if err:
+        return {"ok": False, "error": err}
     opts = normalize_run_options(options)
     err = validate_run_options(opts, inst=inst)
     if err:

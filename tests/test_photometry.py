@@ -3609,6 +3609,92 @@ class TestRoutes:
         assert _normalize_target_name("TIC245728942(WASP-999)") == "TIC245728942"
 
 
+class TestLaunchBands:
+    """A launch requests only bands with frames, because prose2 >= 3.10 counts
+    a requested band with no frames as failed and ends in PARTIAL FAILURE (#513)."""
+
+    @pytest.fixture
+    def client(self, prose_dir, tmp_path, monkeypatch):
+        from fastapi.testclient import TestClient
+        monkeypatch.setenv("MUSCAT_DB_PATH", str(tmp_path / "muscat.db"))
+        from muscat_db.web import app
+        with TestClient(app) as c:
+            yield c
+
+    @staticmethod
+    def _frames(tmp_path, inst, date, target, rows):
+        import sqlite3
+        with sqlite3.connect(tmp_path / "muscat.db") as conn:
+            conn.executemany(
+                "INSERT INTO frames (instrument, obsdate, ccd, filename, object, filter) VALUES (?, ?, ?, ?, ?, ?)",
+                [(inst, date, 0, filename, target, filt) for filename, filt in rows],
+            )
+
+    def _two_elp_telescopes(self, tmp_path):
+        # Two telescopes at one site on one night, each in its own filter.
+        self._frames(tmp_path, "sinistro", "250710", "HIP67522", [
+            ("elp1m008-fa05-20250710-0010-e91", "zs"),
+            ("elp1m006-fa03-20250710-0011-e91", "gp"),
+        ])
+
+    def _command(self, client, inst, date, target, options):
+        r = client.post("/api/photometry/command", json={
+            "inst": inst, "date": date, "target": target, "test_run": False, "options": options,
+        })
+        assert r.status_code == 200
+        return r.json()
+
+    @staticmethod
+    def _bands(command):
+        import shlex
+        args = shlex.split(command)
+        i = args.index("--bands") + 1
+        bands = []
+        while i < len(args) and not args[i].startswith("--"):
+            bands.append(args[i])
+            i += 1
+        return bands
+
+    def test_default_bands_follow_the_chosen_telescope(self, client, tmp_path):
+        self._two_elp_telescopes(tmp_path)
+        body = self._command(client, "sinistro", "250710", "HIP67522", {"site": "elp", "telescope": "1m0-08"})
+        assert body["error"] is None
+        assert self._bands(body["command"]) == ["zs"]
+
+    def test_requested_band_without_frames_is_dropped(self, client, tmp_path):
+        self._two_elp_telescopes(tmp_path)
+        body = self._command(client, "sinistro", "250710", "HIP67522",
+                             {"bands": ["gp", "zs"], "site": "elp", "telescope": "1m0-08"})
+        assert body["error"] is None
+        assert self._bands(body["command"]) == ["zs"]
+
+    def test_refused_when_no_requested_band_has_frames(self, client, tmp_path):
+        self._two_elp_telescopes(tmp_path)
+        body = self._command(client, "sinistro", "250710", "HIP67522",
+                             {"bands": ["gp"], "site": "elp", "telescope": "1m0-08"})
+        assert "no frames in gp" in body["error"]
+        assert "observed bands: zs" in body["error"]
+
+    def test_launch_is_refused_before_anything_starts(self, client, tmp_path):
+        self._two_elp_telescopes(tmp_path)
+        result = phot.start_run("sinistro", "250710", "HIP67522",
+                                {"bands": ["gp", "rp"], "site": "elp", "telescope": "1m0-08"})
+        assert result["ok"] is False
+        assert "no frames in gp, rp" in result["error"]
+
+    def test_muscat_night_without_one_camera(self, client, tmp_path):
+        self._frames(tmp_path, INST, DATE, TARGET, [("a.fits", "g"), ("b.fits", "r"), ("c.fits", "i")])
+        body = self._command(client, INST, DATE, TARGET, {})
+        assert body["error"] is None
+        assert self._bands(body["command"]) == ["gp", "rp", "ip"]
+
+    def test_night_without_obslog_filters_keeps_the_defaults(self, client, tmp_path):
+        self._frames(tmp_path, INST, DATE, TARGET, [("a.fits", None)])
+        body = self._command(client, INST, DATE, TARGET, {})
+        assert body["error"] is None
+        assert self._bands(body["command"]) == ["gp", "rp", "ip", "zs"]
+
+
 class TestTransitFitJobs:
     def test_sync_jobs_marks_invalid_pending_target_error(self, monkeypatch):
         from muscat_db import transit_fit as fit

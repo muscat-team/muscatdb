@@ -2618,11 +2618,8 @@ def export_targets_csv():
 
 
 def _lco_telescope_filename_re(inst: str) -> re.Pattern:
-    """Filename-prefix regex for an instrument's TELESCOP-style unit token,
-    e.g. ``cpt1m010-`` for sinistro (``1m0``) or ``ogg0m406-`` for sbig/qhy600
-    (``0m4``)."""
-    prefix = re.escape(phot._TELESCOPE_PREFIX.get(inst, "1m0"))
-    return re.compile(rf"^[a-z]{{3}}{prefix}(\d{{2}})-")
+    """Filename-prefix regex for an instrument's TELESCOP-style unit token."""
+    return phot.telescope_filename_re(inst)
 
 
 def _sinistro_obslog_choices(
@@ -8879,12 +8876,15 @@ def photometry_command(payload: phot_api.CommandRequest):
     target = (payload.get("target") or "").strip()
     options = payload.get("options") or {}
     test_run = bool(payload.get("test_run", False))
-    error = phot.validate_run_options(phot.normalize_run_options(options), inst=inst)
     # Surface the multi-site/multi-telescope block as a command error so the
     # page disables the run buttons and shows why until a choice is made. Both
     # read the obslog, so a hidden target skips them, as a never-observed name
-    # (no frames) effectively does.
+    # (no frames) effectively does. The bands follow the launch (#513).
     hidden = _night_hidden(inst, date, target)
+    error = None
+    if not hidden:
+        options, error = phot.with_observed_bands(inst, date, target, options)
+    error = error or phot.validate_run_options(phot.normalize_run_options(options), inst=inst)
     if not error and not hidden:
         error = _site_required_error(_db_path(), inst, date, target, options)
     if not error and not hidden:
