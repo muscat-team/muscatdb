@@ -912,6 +912,7 @@ def empty_outputs() -> dict:
         "site": None,
         "telescopes": [],
         "telescope": None,
+        "scopes": [],
         "modes": [],
         "mode": None,
         "ref_header": None,
@@ -944,8 +945,13 @@ def list_outputs(
     site, physical telescope (multiple 1m units can share a site), and readout
     mode (identical bands per combination). To avoid silently collapsing them
     via newest-wins, products are restricted to one (site, telescope, mode) at
-    a time: ``site``/``telescope``/``mode`` select them when given and present,
-    otherwise the newest reduction is shown by default. Telescope choices are
+    a time: ``site``/``mode`` select them when given and present, otherwise the
+    newest reduction is shown by default. A given ``telescope`` is strict: it
+    shows that telescope's products (or, failing that, products with no
+    telescope token at the requested site) and otherwise returns no products
+    rather than falling back to another telescope, so a telescope still
+    awaiting reduction reads as empty. ``scopes`` lists every (site, telescope)
+    pair present, unfiltered, with ``""`` for a missing token. Telescope choices are
     scoped to the chosen site, and mode choices to the chosen (site,
     telescope), so switching a coarser filter never lands on an empty
     combination by default. Mode is read from the ``_full`` filename token
@@ -1055,33 +1061,44 @@ def list_outputs(
             if s and mt > site_mtime.get(s, -1.0):
                 site_mtime[s] = mt
         out["sites"] = sorted(site_mtime)
-        if site and site in site_mtime:
+        # Every distinct (site, telescope) pair in this directory, unscoped, so a
+        # run is only listed under a telescope chip it actually has products for.
+        out["scopes"] = sorted({(s or "", tel or "") for s, tel, _m, _mt in records})
+        if telescope:
+            # A run can contain both scoped and older unscoped products. Prefer
+            # an exact telescope, then unscoped products, within the requested site.
+            candidates = [r for r in records if not site or r[0] in (site, None)]
+            candidates = [r for r in candidates if r[1] == telescope] or [
+                r for r in candidates if r[1] is None
+            ]
+            if candidates:
+                preferred = max(candidates, key=lambda r: (bool(site and r[0] == site), r[3]))
+                effective_site, effective_telescope = preferred[:2]
+            elif records:
+                return out
+        elif site and site in site_mtime:
             effective_site = site
         elif site_mtime:
-            effective_site = max(site_mtime, key=site_mtime.get)  # newest wins
+            effective_site = max(site_mtime, key=site_mtime.get)
         out["site"] = effective_site
 
-        # Telescopes available for the chosen site (or all records when no
-        # site token).
         telescope_mtime: dict[str, float] = {}
         for s, tel, _m, mt in records:
-            if effective_site is not None and s != effective_site:
+            if (telescope or effective_site is not None) and s != effective_site:
                 continue
             if tel and mt > telescope_mtime.get(tel, -1.0):
                 telescope_mtime[tel] = mt
         out["telescopes"] = sorted(telescope_mtime)
-        if telescope and telescope in telescope_mtime:
-            effective_telescope = telescope
-        elif telescope_mtime:
-            effective_telescope = max(telescope_mtime, key=telescope_mtime.get)  # newest wins
+        if not telescope and telescope_mtime:
+            effective_telescope = max(telescope_mtime, key=telescope_mtime.get)
         out["telescope"] = effective_telescope
 
         # Modes available for the chosen (site, telescope).
         mode_mtime: dict[str, float] = {}
         for s, tel, md, mt in records:
-            if effective_site is not None and s != effective_site:
+            if (telescope or effective_site is not None) and s != effective_site:
                 continue
-            if effective_telescope is not None and tel != effective_telescope:
+            if (telescope or effective_telescope is not None) and tel != effective_telescope:
                 continue
             if mt > mode_mtime.get(md, -1.0):
                 mode_mtime[md] = mt
@@ -1116,9 +1133,9 @@ def list_outputs(
         ms = summary_re.match(name) or summary_bandset_re.match(name)
         if ms:
             # When a site/telescope/mode is in force, only that combination is shown.
-            if effective_site is not None and ms.group("site") != effective_site:
+            if (telescope or effective_site is not None) and ms.group("site") != effective_site:
                 continue
-            if effective_telescope is not None and _telescope_of(ms) != effective_telescope:
+            if (telescope or effective_telescope is not None) and _telescope_of(ms) != effective_telescope:
                 continue
             if effective_mode is not None and _mode_of(ms) != effective_mode:
                 continue
@@ -1168,9 +1185,9 @@ def list_outputs(
         mb = band_re.match(name)
         if not mb:
             continue
-        if effective_site is not None and mb.group("site") != effective_site:
+        if (telescope or effective_site is not None) and mb.group("site") != effective_site:
             continue
-        if effective_telescope is not None and _telescope_of(mb) != effective_telescope:
+        if (telescope or effective_telescope is not None) and _telescope_of(mb) != effective_telescope:
             continue
         if effective_mode is not None and _mode_of(mb) != effective_mode:
             continue
@@ -1374,6 +1391,61 @@ def run_chip_labels(runs: Sequence[ChipRun]) -> dict[str, str]:
         run_id: (run_id if label_counts[label] > 1 and run_id else label)
         for run_id, label in labels.items()
     }
+
+
+@dataclass(frozen=True)
+class TelescopeScope:
+    """One physical telescope observed on a multi-site night (a Telescope chip)."""
+
+    site: str
+    telescope: str
+    has_run: bool = False
+
+    @property
+    def label(self) -> str:
+        return " · ".join(p for p in (self.site, self.telescope) if p)
+
+
+def run_in_scope(run: ChipRun, outputs: dict, site: str, telescope: str) -> bool:
+    """True if ``run`` has products (or, before it has any, metadata) for the
+    telescope. Products with no telescope token fall back to their site, and
+    products with neither belong to every telescope."""
+    pairs = [tuple(p) for p in outputs.get("scopes") or ()] or [(run.site, run.telescope)]
+    for s, tel in pairs:
+        s, tel = s or run.site, tel or run.telescope
+        if tel:
+            if tel == telescope and (not s or not site or s == site):
+                return True
+        elif not s or s == site:
+            return True
+    return False
+
+
+def telescope_scopes(
+    obslog_pairs: Sequence[tuple[str, str]],
+    runs: Sequence[ChipRun],
+    run_outputs: dict[str | None, dict],
+) -> list[TelescopeScope]:
+    """Telescope chips: every telescope in the obslog plus any a run has
+    products for, so a telescope without a run still gets a chip."""
+    tel_site: dict[str, str] = {}
+
+    def add(site: str, tel: str) -> None:
+        if tel and not tel_site.get(tel):
+            tel_site[tel] = site or ""
+
+    for s, tel in obslog_pairs:
+        add(s, tel)
+    for r in runs:
+        for s, tel in run_outputs.get(r.run_id or None, {}).get("scopes") or ():
+            add(s or tel_site.get(tel, ""), tel)
+        add(r.site or tel_site.get(r.telescope, ""), r.telescope)
+    return [
+        TelescopeScope(site, tel, any(
+            run_in_scope(r, run_outputs.get(r.run_id or None, {}), site, tel) for r in runs
+        ))
+        for tel, site in sorted(tel_site.items(), key=lambda kv: (kv[1], kv[0]))
+    ]
 
 
 def _read_run_meta(d: Path) -> dict:
@@ -1601,7 +1673,54 @@ def _aggregate_photometry_status(inst: str, date: str, target: str) -> str:
     return best
 
 
-def _calculate_photometry_status(target: str, rdir: Path, outputs: dict) -> str:
+def telescope_photometry_status(
+    inst: str, date: str, target: str, telescopes: Sequence[str], hidden: Callable[[str], bool],
+) -> str:
+    """Classify the visible reductions for an instrument/night across its observed LCO units."""
+    observed = {(tel[:3], f"{tel[3:6]}-{tel[6:]}") for tel in telescopes}
+    remaining = observed.copy()
+    has_test = False
+    runs, by_run = list_photometry_runs(inst, date, target)
+    for run in runs:
+        if hidden(run.run_id):
+            continue
+        key = run.run_id or None
+        products = by_run[key]
+        for site, telescope in tuple(remaining):
+            scoped = products
+            if len(products["scopes"]) > 1:
+                scoped = list_outputs(inst, date, target, site=site, telescope=telescope, run_id=key)
+            if not any(band.get("csv") for band in scoped["bands"].values()):
+                continue
+            product_site = scoped["site"] or run.site
+            product_tel = scoped["telescope"] or run.telescope
+            if product_tel.startswith("tel") and product_tel[3:].isdigit():
+                product_tel = _telescope_token_to_value(product_tel[3:], inst)
+            # Historical products can omit site or telescope. Credit them only
+            # when their available identifiers resolve to a single observed unit.
+            matches = {(s, t) for s, t in observed if (not product_site or s == product_site)
+                       and (not product_tel or t == product_tel)}
+            if matches != {(site, telescope)}:
+                continue
+            status = _calculate_photometry_status(
+                target, run_output_dir(inst, date, target, key), scoped, require_lightcurve=True,
+            )
+            if run.run_type == "test" and status == "full":
+                status = "test"
+            if status == "full":
+                remaining.remove((site, telescope))
+            elif status == "test":
+                has_test = True
+        if not remaining:
+            return "full"
+    if remaining != observed:
+        return "partial"
+    return "test" if has_test else "none"
+
+
+def _calculate_photometry_status(
+    target: str, rdir: Path, outputs: dict, *, require_lightcurve: bool = False,
+) -> str:
     """Classify one run's products as ``full``/``test``/``none`` from its
     ``list_outputs`` result (``outputs``) and its output directory (``rdir``)."""
     if not outputs.get("has_any"):
@@ -1624,11 +1743,13 @@ def _calculate_photometry_status(target: str, rdir: Path, outputs: dict) -> str:
                 csv_found = True
                 try:
                     with open(csv_path, errors="replace") as f:
-                        row_count = sum(1 for _ in f)
+                        row_count = sum(1 for line in f if line.strip())
                         if row_count > max_rows:
                             max_rows = row_count
                 except Exception:
                     logger.debug("failed to count photometry CSV rows in %s", csv_path, exc_info=True)
+    if require_lightcurve and max_rows < 2:  # Missing, empty or header-only CSV.
+        return "none"
     if csv_found and max_rows > 15:
         return "full"
 

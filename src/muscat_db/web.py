@@ -57,7 +57,7 @@ from urllib.parse import quote, urlencode
 import httpx
 import markdown
 import nh3
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Sequence
 
 from fastapi import Body, FastAPI, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
@@ -1275,10 +1275,14 @@ def index():
 
     # Per-date frame counts and filters for the Dates column's inline "(N)"
     # frame count and the #Frames filter (mirrors the Project Detail page).
-    frames_by_object_date, filters_by_object_date = _frames_and_filters_by_object_date(
+    frames_by_object_date, filters_by_object_date, cameras_by_night = _target_night_summaries(
         db, denied=denied
     )
     for t in targets:
+        t["date_cameras"] = {
+            d: cameras_by_night.get((t["object"], d), {t["date_to_inst"].get(d, ""): []})
+            for d in t["dates"]
+        }
         t["date_frames"] = {d: frames_by_object_date.get((t["object"], d), 0) for d in t["dates"]}
         t["date_filter_chips"] = {
             d: _normalize_filters(filters_by_object_date.get((t["object"], d), []))
@@ -1293,6 +1297,18 @@ def index():
     )
     _index_cache[cache_key] = (key, html)
     return HTMLResponse(html)
+
+
+def _night_photometry_status(
+    inst: str, date: str, target: str, telescopes: Sequence[str], visibility: ProductVisibility,
+) -> str:
+    """Photometry status for one dataset: per observed telescope when the
+    obslog names physical LCO units, otherwise across all of its runs."""
+    if telescopes:
+        return phot.telescope_photometry_status(
+            inst, date, target, telescopes, lambda rid: visibility.hidden("photometry", inst, date, target, rid),
+        )
+    return phot.get_photometry_status(inst, date, target)
 
 
 def _get_datasets_for_normalized_target(
@@ -1319,7 +1335,7 @@ def _get_datasets_for_normalized_target(
     # Query per-(inst, date, object) stats from the obslog (summaries table)
     # and per-dataset notes from target_notes.
     placeholders = ",".join("?" for _ in matching_objects)
-    obs_stats: dict[tuple, dict] = {}
+    stats_by_night: dict[tuple[str, str], dict[str, dict]] = {}
     dataset_notes: dict[tuple, str] = {}
     object_notes: dict[str, str] = {}
     visible_clause, visible_params = _sql_not_denied(denied)
@@ -1330,15 +1346,17 @@ def _get_datasets_for_normalized_target(
                        GROUP_CONCAT(DISTINCT filter) AS filters,
                        MIN(NULLIF(airmass_min, 0))   AS airmass_min,
                        MAX(NULLIF(airmass_max, 0))   AS airmass_max,
-                       MAX(NULLIF(proposal_id, ''))  AS proposal_id
+                       MAX(NULLIF(proposal_id, ''))  AS proposal_id,
+                       GROUP_CONCAT(DISTINCT telescope) AS telescopes
                 FROM summaries
                 WHERE object IN ({placeholders}) AND {visible_clause}
-                GROUP BY instrument, obsdate, object""",
+                GROUP BY instrument, obsdate, object ORDER BY instrument""",
             [*matching_objects, *visible_params],
         )
         for row in cur.fetchall():
             raw_filters = sorted(f for f in (row[4] or "").split(",") if f)
-            obs_stats[(row[0], row[1], row[2])] = {
+            stats_by_night.setdefault((row[2], row[1]), {})[row[0]] = {
+                "telescopes": _summary_telescopes(row[0], row[8]),
                 "n_frames": row[3] or 0,
                 "filters": raw_filters,
                 "filter_chips": _normalize_filters(raw_filters),
@@ -1360,6 +1378,7 @@ def _get_datasets_for_normalized_target(
             else:
                 object_notes[obj] = note
 
+    visibility = _product_visibility(denied)
     datasets = []
     for target in targets:
         if _normalize_target_name(target["object"], norm_overrides) != normalized_name:
@@ -1369,76 +1388,92 @@ def _get_datasets_for_normalized_target(
         date_to_inst = target["date_to_inst"]
 
         for date in target["dates"]:
-            inst = date_to_inst.get(date)
-            if not inst:
-                continue
+            instruments = stats_by_night.get((obj_name, date), {})
+            if not instruments and date_to_inst.get(date):
+                instruments = {date_to_inst[date]: {}}
+            for inst, stats in instruments.items():
+                telescopes = stats.get("telescopes", [])
+                phot_status = _night_photometry_status(inst, date, obj_name, telescopes, visibility)
 
-            status = phot.get_photometry_status(inst, date, obj_name)
-            phot_status = "full" if status == "full" else ("test" if status == "test" else "none")
+                fit_status = "full" if fit.has_fit_outputs(inst, date, obj_name) else "none"
 
-            fit_status = "full" if fit.has_fit_outputs(inst, date, obj_name) else "none"
-
-            stats = obs_stats.get((inst, date, obj_name), {})
-            note = dataset_notes.get((obj_name, date, inst),
-                                     object_notes.get(obj_name, ""))
-            dataset = {
-                "object": obj_name,
-                "date": date,
-                "instrument": inst,
-                "filters": stats.get("filters", target["filters"]),
-                "filter_chips": stats.get("filter_chips", target["filter_chips"]),
-                "airmass_min": stats.get("airmass_min", target["airmass_min"]),
-                "airmass_max": stats.get("airmass_max", target["airmass_max"]),
-                "n_frames": stats.get("n_frames", target["n_frames"]),
-                "ra": target["ra"],
-                "dec": target["declination"],
-                "phot": phot_status,
-                "fit": fit_status,
-                "note": note,
-                "proposal_id": stats.get("proposal_id", ""),
-            }
-            datasets.append(dataset)
+                note = dataset_notes.get((obj_name, date, inst),
+                                         object_notes.get(obj_name, ""))
+                dataset = {
+                    "object": obj_name,
+                    "date": date,
+                    "instrument": inst,
+                    "telescopes": telescopes,
+                    "filters": stats.get("filters", target["filters"]),
+                    "filter_chips": stats.get("filter_chips", target["filter_chips"]),
+                    "airmass_min": stats.get("airmass_min", target["airmass_min"]),
+                    "airmass_max": stats.get("airmass_max", target["airmass_max"]),
+                    "n_frames": stats.get("n_frames", target["n_frames"]),
+                    "ra": target["ra"],
+                    "dec": target["declination"],
+                    "phot": phot_status,
+                    "fit": fit_status,
+                    "note": note,
+                    "proposal_id": stats.get("proposal_id", ""),
+                }
+                datasets.append(dataset)
 
     datasets.sort(key=lambda d: d["date"], reverse=True)
     last_updated = get_last_build_date(db)
     return datasets, last_updated
 
 
-def _frames_and_filters_by_object_date(
+def _summary_telescopes(inst: str, values: str | None) -> list[str]:
+    """Physical LCO identifiers stored in the visible summaries for a dataset."""
+    if inst not in phot.MULTISITE_INSTRUMENTS:
+        return []
+    prefix = _lco_telescope_filename_re(inst)
+    return sorted(t for t in (values or "").split(",") if prefix.fullmatch(t + "-"))
+
+
+NightKey = tuple[str, str]  # (object, obsdate)
+
+
+def _target_night_summaries(
     db: str, objects: list[str] | None = None, denied: frozenset[str] = frozenset()
-) -> tuple[dict[tuple[str, str], int], dict[tuple[str, str], list[str]]]:
-    """Batched per-(object, obsdate) frame counts and filter lists, for the
-    Dates column's per-dataset frame count and the #Frames filter (which
-    recomputes Ndataset/Filters from whatever dates currently pass) on both
-    the homepage and the Project Detail page.
+) -> tuple[dict[NightKey, int], dict[NightKey, list[str]], dict[NightKey, dict[str, list[str]]]]:
+    """Batched per-(object, obsdate) frame totals, filter lists and cameras.
+
+    Returns ``(frames, filters, cameras)``. Frames and filters are summed over
+    every instrument that observed the night; ``cameras`` maps each instrument
+    to its physical LCO telescope ids (empty for single-site instruments). They
+    feed the Dates column and the #Frames filter (which recomputes
+    Ndataset/Filters from whatever dates currently pass) on both the homepage
+    and the Project Detail page.
 
     Pass `objects` to scope the query to a specific set (e.g. one project's
     members); omit it to fetch every (object, obsdate) in one query -- cheaper
     than a large IN-list when nearly every object is wanted anyway, as on the
     homepage.
     """
-    frames_by_object_date: dict[tuple[str, str], int] = {}
-    filters_by_object_date: dict[tuple[str, str], list[str]] = {}
+    frames: dict[NightKey, int] = {}
+    filters: dict[NightKey, set[str]] = {}
+    cameras: dict[NightKey, dict[str, list[str]]] = {}
     if objects is not None and not objects:
-        return frames_by_object_date, filters_by_object_date
+        return frames, filters, cameras
     visible_clause, params = _sql_not_denied(denied)
     query = (
-        "SELECT object, obsdate, SUM(nframes), GROUP_CONCAT(DISTINCT filter) "
+        "SELECT object, obsdate, instrument, SUM(nframes), GROUP_CONCAT(DISTINCT filter), "
+        "GROUP_CONCAT(DISTINCT telescope) "
         f"FROM summaries WHERE {visible_clause}"
     )
     if objects is not None:
         placeholders = ",".join("?" for _ in objects)
         query += f" AND object IN ({placeholders})"
         params = [*params, *objects]
-    query += " GROUP BY object, obsdate"
+    query += " GROUP BY object, obsdate, instrument ORDER BY object, obsdate, instrument"
     with get_conn(db) as conn:
-        cur = conn.execute(query, params)
-        for obj, obsdate, n, filters_csv in cur.fetchall():
-            frames_by_object_date[(obj, obsdate)] = n or 0
-            filters_by_object_date[(obj, obsdate)] = sorted(
-                f for f in (filters_csv or "").split(",") if f
-            )
-    return frames_by_object_date, filters_by_object_date
+        for obj, date, inst, count, bands, telescopes in conn.execute(query, params):
+            key = (obj, date)
+            frames[key] = frames.get(key, 0) + (count or 0)
+            filters.setdefault(key, set()).update(f for f in (bands or "").split(",") if f)
+            cameras.setdefault(key, {})[inst] = _summary_telescopes(inst, telescopes)
+    return frames, {key: sorted(values) for key, values in filters.items()}, cameras
 
 
 def _project_target_rows(
@@ -1470,7 +1505,7 @@ def _project_target_rows(
     # every backing object, mirroring get_tags_for_targets' one-query/
     # fan-out-in-Python template.
     all_objects = sorted({m["object"] for members in groups.values() for m in members})
-    frames_by_object_date, filters_by_object_date = _frames_and_filters_by_object_date(
+    frames_by_object_date, filters_by_object_date, _ = _target_night_summaries(
         db, all_objects, denied=denied
     )
 
@@ -1661,7 +1696,10 @@ def target_page(name: str = ""):
         cache_key = f"target:{norm_name}" + _denied_cache_suffix(denied)
         cached = _index_cache.get(cache_key)
         if cached is not None and cached[0] == key:
-            return HTMLResponse(cached[1])
+            # Workers can finish writing a lightcurve without changing the obslog.
+            visibility = _product_visibility(denied)
+            if all(_night_photometry_status(*night, visibility) == status for night, status in cached[2].items()):
+                return HTMLResponse(cached[1])
 
         datasets, last_updated = _get_datasets_for_normalized_target(db, norm_name, denied)
         target_tic_id = _target_tic_id(norm_name, datasets)
@@ -1690,7 +1728,11 @@ def target_page(name: str = ""):
             has_spectra_data=has_spectra_data,
         )
 
-        _index_cache[cache_key] = (key, html)
+        phot_statuses = {
+            (d["instrument"], d["date"], d["object"], tuple(d.get("telescopes", ()))): d["phot"]
+            for d in datasets
+        }
+        _index_cache[cache_key] = (key, html, phot_statuses)
         return HTMLResponse(html)
 
 
@@ -2560,7 +2602,7 @@ def export_target_observations_csv(name: str):
     writer = csv.writer(buf)
     writer.writerow([
         "date", "object", "instrument", "proposal_id", "filters", "airmass_min",
-        "airmass_max", "n_frames", "photometry_run_status", "fit", "note",
+        "airmass_max", "n_frames", "photometry_run_status", "fit", "note", "telescopes",
     ])
     for row in datasets:
         writer.writerow(_spreadsheet_cell(value) for value in (
@@ -2569,6 +2611,7 @@ def export_target_observations_csv(name: str):
             *(f"{row[k]:.2f}" if row[k] is not None else "" for k in ("airmass_min", "airmass_max")),
             row["n_frames"],
             "test_run" if row["phot"] == "test" else row["phot"], row["fit"], row["note"],
+            ", ".join(row["telescopes"]),
         ))
     filename = quote(f"{target}-observations.csv", safe="")
     return Response(
@@ -2625,23 +2668,8 @@ def _lco_telescope_filename_re(inst: str) -> re.Pattern:
     return re.compile(rf"^[a-z]{{3}}{prefix}(\d{{2}})-")
 
 
-def _sinistro_obslog_choices(
-    db: str, inst: str, date: str, target: str, site: str = ""
-) -> tuple[list[str], list[str], list[str]]:
-    """``(sites, telescopes, modes)`` present in the obslog for a multi-site
-    instrument's (sinistro/sbig/qhy600) target+date, optionally scoping the
-    telescope list to one ``site``.
-
-    The LCO site is the 3-char filename prefix (e.g. ``cpt1m010-...``); the
-    physical telescope is the 2-digit unit number right after the telescope
-    class token in that same prefix (e.g. ``cpt1m010-`` -> unit ``10``,
-    reconstructed as the canonical TELESCOP-style value ``'1m0-10'``); the
-    mode is ``read_mode`` (CONFMODE). Site/mode are intersected with the
-    instrument's known valid sets so a stray prefix or non-canonical
-    read_mode (MUSCAT_FAST/SLOW) can't leak in; telescope is open-ended
-    (LCO's fleet changes over time) so only the filename shape is validated.
-    Empty lists for non-multi-site instruments or on error.
-    """
+def _multisite_obslog(db: str, inst: str, date: str, target: str, denied: frozenset[str] = frozenset()):
+    """Sites, physical telescope pairs and readout modes observed for this target."""
     if inst not in phot.MULTISITE_INSTRUMENTS or not (date and target):
         return [], [], []
     try:
@@ -2649,27 +2677,33 @@ def _sinistro_obslog_choices(
         tel_re = _lco_telescope_filename_re(inst)
         inst_sites = phot.MULTISITE_SITES.get(inst, ())
         inst_modes = phot.MULTISITE_MODES.get(inst, ())
+        visible, params = _sql_not_denied(denied)
         with get_conn(db) as conn:
             cur = conn.execute(
-                "SELECT DISTINCT filename FROM frames WHERE instrument = ? AND obsdate = ? AND object = ? AND filename IS NOT NULL AND filename != ''",
-                (inst, date, target),
+                f"SELECT DISTINCT filename FROM frames WHERE {visible} AND instrument = ? AND obsdate = ? AND object = ? AND filename IS NOT NULL AND filename != ''",
+                (*params, inst, date, target),
             )
             filenames = [row[0].lower() for row in cur.fetchall() if row[0]]
             sites = sorted({fn[:3] for fn in filenames} & set(inst_sites))
-            scoped = [fn for fn in filenames if not site or fn.startswith(site)]
-            telescopes = sorted({
-                f"{tel_prefix}-{m.group(1)}"
-                for fn in scoped
-                if (m := tel_re.match(fn))
+            pairs = sorted({
+                (fn[:3], f"{tel_prefix}-{m.group(1)}")
+                for fn in filenames if (m := tel_re.match(fn))
             })
             cur = conn.execute(
-                "SELECT DISTINCT read_mode FROM frames WHERE instrument = ? AND obsdate = ? AND object = ? AND read_mode IS NOT NULL AND read_mode != ''",
-                (inst, date, target),
+                f"SELECT DISTINCT read_mode FROM frames WHERE {visible} AND instrument = ? AND obsdate = ? AND object = ? AND read_mode IS NOT NULL AND read_mode != ''",
+                (*params, inst, date, target),
             )
             modes = sorted({row[0].lower() for row in cur.fetchall() if row[0]} & set(inst_modes))
-        return sites, telescopes, modes
+        return sites, pairs, modes
     except Exception:
         return [], [], []
+
+
+def _sinistro_obslog_choices(
+    db: str, inst: str, date: str, target: str, site: str = ""
+) -> tuple[list[str], list[str], list[str]]:
+    sites, pairs, modes = _multisite_obslog(db, inst, date, target)
+    return sites, sorted({tel for s, tel in pairs if not site or s == site}), modes
 
 
 def _site_required_error(db: str, inst: str, date: str, target: str, options: dict) -> str | None:
@@ -2791,6 +2825,8 @@ def photometry_page(inst: str = "", date: str = "", target: str = "", site: str 
     available_modes: list[str] = list(phot.MULTISITE_MODES.get(inst, ()))
     outputs = None
     runs: list = []
+    scopes = []
+    active_scope = None
     sel_run: str | None = None
     missing_run = ""
     previews: dict[str, dict] = {}
@@ -2831,10 +2867,38 @@ def photometry_page(inst: str = "", date: str = "", target: str = "", site: str 
                 if not products.hidden("photometry", inst, date, target, rid or "")
             }
         if inst in phot.MULTISITE_INSTRUMENTS:
-            if site:
-                runs = [r for r in runs if r.is_legacy or r.site == site or not r.site]
-            if telescope:
-                runs = [r for r in runs if r.is_legacy or r.telescope == telescope or not r.telescope]
+            db_sites, pairs, db_modes = _multisite_obslog(db, inst, date, target, denied)
+            available_sites = db_sites or available_sites
+            available_modes = db_modes or available_modes
+            scopes = phot.telescope_scopes(pairs, runs, run_outputs)
+            requested = next((r for r in runs if (r.run_id or "__legacy__") == run), None)
+
+            def matches(r, scope):
+                return phot.run_in_scope(r, run_outputs[r.run_id or None], scope.site, scope.telescope)
+
+            candidates = scopes
+            if requested:
+                candidates = [scope for scope in scopes if matches(requested, scope)]
+                # An explicitly requested run takes precedence over a stale mode filter.
+                mode = requested.mode or mode
+            elif site:
+                candidates = [scope for scope in scopes if scope.site == site]
+            active_scope = next((scope for scope in candidates if scope.telescope == telescope), None)
+            if active_scope is None:
+                for r in ([requested] if requested else runs):
+                    preferred = run_outputs[r.run_id or None].get("telescope") or r.telescope
+                    choices = [scope for scope in candidates if matches(r, scope)]
+                    if choices:
+                        active_scope = next((scope for scope in choices if scope.telescope == preferred), choices[0])
+                        break
+            if active_scope is None and candidates:
+                active_scope = candidates[0]
+            if active_scope:
+                site, telescope = active_scope.site, active_scope.telescope
+                runs = [r for r in runs if matches(r, active_scope)]
+            elif site:
+                runs = [r for r in runs if r.is_legacy or not r.site or r.site == site]
+            available_telescopes = sorted({tel for s, tel in pairs if not site or s == site})
             if mode:
                 runs = [r for r in runs if r.is_legacy or r.mode == mode or not r.mode]
         run_ids = {r.run_id for r in runs}
@@ -2845,7 +2909,7 @@ def photometry_page(inst: str = "", date: str = "", target: str = "", site: str 
             sel_run = "" if "" in run_ids else None
         elif run in run_ids:
             sel_run = run
-        elif run in run_outputs:
+        elif run in run_outputs and not run_outputs[run].get("has_any"):
             # The run directory exists (list_photometry_runs() scanned it and
             # populated run_outputs for it) but produced no output files --
             # still running, or it failed before writing anything, so
@@ -2856,9 +2920,7 @@ def photometry_page(inst: str = "", date: str = "", target: str = "", site: str 
         elif (_run_has_active_job("photometry", inst, date, target, run)
               and not (denied and _product_visibility(denied).hidden(
                   "photometry", inst, date, target, run))):
-            # Queued or not yet claimed: the job exists but has no run
-            # directory yet. Keep the old fallback rather than call it deleted.
-            sel_run = newest
+            sel_run = run
         else:
             # No such run directory (deleted, or never existed): say so rather
             # than silently showing another run under this URL.
@@ -2877,7 +2939,7 @@ def photometry_page(inst: str = "", date: str = "", target: str = "", site: str 
                 outputs = run_outputs[run_key]
             else:
                 outputs = phot.list_outputs(inst, date, target, site=site or None, telescope=telescope or None, mode=mode or None, run_id=sel_run or None)
-        elif missing_run:
+        elif missing_run or active_scope:
             outputs = phot.empty_outputs()
         else:
             outputs = phot.list_outputs(inst, date, target, site=site or None, telescope=telescope or None, mode=mode or None)
@@ -2927,17 +2989,6 @@ def photometry_page(inst: str = "", date: str = "", target: str = "", site: str 
                     }
         except Exception:
             logger.debug("failed to load obs metadata for photometry page %s/%s/%s", inst, date, target, exc_info=True)
-
-        # Restrict the site/telescope/mode run-option dropdowns to what the
-        # obslog actually holds for this target+date, so you can't launch a
-        # reduction for a site/telescope/mode with no frames.
-        db_sites, db_telescopes, db_modes = _sinistro_obslog_choices(db, inst, date, target, site=site)
-        if db_sites:
-            available_sites = db_sites
-        if db_telescopes:
-            available_telescopes = db_telescopes
-        if db_modes:
-            available_modes = db_modes
 
         # fall through; previews computed below when outputs exist
         if outputs["has_any"]:
@@ -3008,7 +3059,8 @@ def photometry_page(inst: str = "", date: str = "", target: str = "", site: str 
         target_norm_name=target_norm_name,
         dataset_target=target,
         sel_site=(outputs.get("site") if outputs else "") or "",
-        sel_telescope=(outputs.get("telescope") if outputs else "") or "",
+        sel_telescope=telescope if active_scope else (outputs or {}).get("telescope") or "",
+        telescope_scopes=scopes, active_scope=active_scope,
         sel_mode=(outputs.get("mode") if outputs else "") or "",
         runs=runs,
         run_labels=phot.run_chip_labels(runs),
@@ -3113,8 +3165,8 @@ def transit_fit_page(inst: str = "", date: str = "", target: str = "", site: str
     elif inst:
         dates = _visible_obsdates(db, inst, denied)
     if inst and date:
-        obj_set = set(_get_objects(db, inst, date, denied=denied))
-        obj_set.update(phot.discovered_targets(inst, date))
+        obs_objects = _get_objects(db, inst, date, denied=denied)
+        obj_set = set(obs_objects) | set(phot.discovered_targets(inst, date))
         targets = sorted({
             name.replace(" ", "") for name in obj_set if not nights.hidden(inst, date, name)
         })
@@ -3152,6 +3204,14 @@ def transit_fit_page(inst: str = "", date: str = "", target: str = "", site: str
                          "_mtime": mtime, "_site": csite, "_telescope": ctelescope, "_mode": cmode, "run_id": crun,
                          "t_min": trange[0] if trange else None, "t_max": trange[1] if trange else None})
 
+        # Existing runs (each isolated in its own dir); show one run's results at
+        # a time, defaulting to the newest, selectable via the results-run chips.
+        # ``run`` unspecified -> newest; ``__legacy__`` -> the legacy single-dir
+        # run (run_id ""); an explicit run_id -> that run.
+        runs = [
+            r for r in fit.list_fit_runs(inst, date, target)
+            if not products.hidden("transit_fit", inst, date, target, r.run_id)
+        ]
         if inst in phot.MULTISITE_INSTRUMENTS:
             # A multi-site instrument's date+target can hold multiple sites /
             # physical telescopes / readout modes with identical bands. The
@@ -3159,13 +3219,22 @@ def transit_fit_page(inst: str = "", date: str = "", target: str = "", site: str
             # one site/telescope or deliberately combine several); the
             # Site/Telescope/Mode chips optionally narrow the list. The run's
             # identity is derived from whatever is actually selected at launch.
-            csv_sites = sorted({r["_site"] for r in rows if r["_site"]})
-            sel_site = site  # validated against MULTISITE_SITES[inst] above; "" == all
+            requested = next((r for r in runs if (r.run_id or "__legacy__") == run), None)
+            if requested:
+                site = requested.site if requested.site in phot.MULTISITE_SITES.get(inst, ()) else ""
+                telescope = requested.telescope if requested.telescope != "mixed" else ""
+                mode = requested.mode if requested.mode in phot.MULTISITE_MODES.get(inst, ()) else ""
+            raw_target = _resolve_dataset_target(target, obs_objects)
+            obs_sites, pairs, _ = _multisite_obslog(db, inst, date, raw_target, denied)
+            pairs = set(pairs)
+            pairs.update((r["_site"], r["_telescope"]) for r in rows)
+            pairs.update((r.site, r.telescope) for r in runs)
+            csv_sites = sorted(set(obs_sites) | {s for s, _ in pairs if s in phot.MULTISITE_SITES[inst]})
+            sel_site = site
             csv_telescopes = sorted({
-                r["_telescope"] for r in rows
-                if r["_telescope"] and (not sel_site or r["_site"] == sel_site)
+                tel for s, tel in pairs if tel and tel != "mixed" and (not site or s == site)
             })
-            sel_telescope = telescope  # "" == all
+            sel_telescope = telescope
             csv_modes = sorted({
                 r["_mode"] for r in rows
                 if r["_mode"] and (not sel_site or r["_site"] == sel_site)
@@ -3180,14 +3249,6 @@ def transit_fit_page(inst: str = "", date: str = "", target: str = "", site: str
         csvs = [{"path": r["path"], "name": r["name"], "created_at": r["created_at"], "run_id": r["run_id"],
                  "t_min": r["t_min"], "t_max": r["t_max"]} for r in rows]
 
-        # Existing runs (each isolated in its own dir); show one run's results at
-        # a time, defaulting to the newest, selectable via the results-run chips.
-        # ``run`` unspecified -> newest; ``__legacy__`` -> the legacy single-dir
-        # run (run_id ""); an explicit run_id -> that run.
-        runs = [
-            r for r in fit.list_fit_runs(inst, date, target)
-            if not products.hidden("transit_fit", inst, date, target, r.run_id)
-        ]
         if inst in phot.MULTISITE_INSTRUMENTS:
             if sel_site:
                 runs = [r for r in runs if r.is_legacy or r.site == sel_site or not r.site]
@@ -3208,9 +3269,8 @@ def transit_fit_page(inst: str = "", date: str = "", target: str = "", site: str
         elif ((_fit_run_dir_exists(inst, date, target, run)
                or _run_has_active_job("transit_fit", inst, date, target, run))
               and not products.hidden("transit_fit", inst, date, target, run)):
-            # Still running (no out/ yet, so not listed), or queued before its
-            # run directory exists: keep the old fallback.
-            sel_run = newest
+            # A queued or running fit may have no result files yet.
+            sel_run = run
         else:
             # No such run directory (deleted, or never existed), or one this
             # viewer may not see (as on /photometry): say so rather than

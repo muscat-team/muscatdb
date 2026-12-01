@@ -784,6 +784,7 @@ details.adv[open] > summary { color: var(--text); margin-bottom: 0.5rem; }
   padding: 0.3rem 0.9rem; font-size: 0.85rem; cursor: pointer;
   text-decoration: none; font-family: inherit;
 }
+.site-chip.no-run { border-style: dashed; }
 .site-chip.active { border-color: var(--accent); color: var(--accent); }
 
 /* ---------- Result figure grid ---------- */

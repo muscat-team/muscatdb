@@ -3046,6 +3046,8 @@ def list_fit_runs(inst: str, date: str, target: str) -> list[RunDescriptor]:
             run_name = str(meta.get("run_name") or "")
         else:
             site, telescope, mode, run_name = _parse_run_dir_name(d.name)
+            if telescope.startswith("tel") and inst in MULTISITE_INSTRUMENTS:
+                telescope = f"{_TELESCOPE_PREFIX[inst]}-{telescope[3:]}"
         runs.append(RunDescriptor(
             run_id=d.name,
             site=site,
