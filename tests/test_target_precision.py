@@ -11,6 +11,7 @@ import numpy as np
 import pytest
 
 from muscat_db import target_precision as tp
+from muscat_db.photometry import RunDescriptor
 
 DAY = 86400.0
 
@@ -66,8 +67,14 @@ def test_binned_scatter_drops_sparse_bins_and_nans():
     assert sigma == 0.0
 
 
+def test_scatter_requires_adjacent_occupied_bins():
+    seconds = np.arange(12)[:, None] * 1200 + np.arange(10) * 30
+    t = seconds.ravel() / DAY
+    assert tp.binned_scatter(t, np.ones(t.size)) == (None, 12)
+
+
 def _run(run_id, telescope="", site="", run_type="full"):
-    return SimpleNamespace(run_id=run_id, telescope=telescope, site=site, run_type=run_type)
+    return RunDescriptor(run_id=run_id, telescope=telescope, site=site, run_type=run_type)
 
 
 def test_latest_runs_keeps_newest_full_run_per_telescope():
@@ -77,12 +84,12 @@ def test_latest_runs_keeps_newest_full_run_per_telescope():
         _run("t06", "1m0-06"),
         _run("t08-old", "1m0-08"),
     ]
-    assert [r.run_id for r in tp.latest_runs(runs)] == ["t08-new", "t06"]
+    assert [r.run_id for r in tp.latest_runs("sinistro", runs, {})] == ["t08-new", "t06"]
 
 
 def test_latest_runs_treats_sites_as_separate_datasets():
     runs = [_run("ogg-default", site="ogg"), _run("tfn-default", site="tfn"), _run("ogg-old", site="ogg")]
-    assert [r.run_id for r in tp.latest_runs(runs)] == ["ogg-default", "tfn-default"]
+    assert [r.run_id for r in tp.latest_runs("sinistro", runs, {})] == ["ogg-default", "tfn-default"]
 
 
 def test_band_label_joins_obslog_filters_to_prose_bands():
@@ -222,6 +229,7 @@ def test_dominant_band_settings_takes_the_setting_with_most_frames(tmp_path):
         " VALUES (?, ?, 0, 'f.fits', ?, ?, ?, ?)",
         frames,
     )
+    conn.execute("UPDATE frames SET read_mode='full_frame' WHERE instrument='sinistro'")
     conn.commit()
     conn.close()
     datasets = [
@@ -232,11 +240,11 @@ def test_dominant_band_settings_takes_the_setting_with_most_frames(tmp_path):
     out = web._dominant_band_settings(str(db), datasets, frozenset({"SECRET-1"}))
     # MuSCAT2 logs an absolute focus position, so it has no defocus.
     assert out[("muscat2", "260128", "TOI-1")] == {
-        ("", tp.band_label("gp")): {"exptime": 5.0, "read_mode": "high", "defocus_mm": None},
-        ("", tp.band_label("zs")): {"exptime": 5.0, "read_mode": "high", "defocus_mm": None},
+        ("", tp.band_label("gp")): {"high": {"exptime": 5.0, "read_mode": "high", "defocus_mm": None}},
+        ("", tp.band_label("zs")): {"high": {"exptime": 5.0, "read_mode": "high", "defocus_mm": None}},
     }
     assert out[("sinistro", "251009", "TOI-1")] == {
-        ("", tp.band_label("zs")): {"exptime": 35.0, "read_mode": "full_frame", "defocus_mm": 2.0}
+        ("", tp.band_label("zs")): {"full_frame": {"exptime": 35.0, "read_mode": "full_frame", "defocus_mm": 2.0}}
     }
     assert ("sinistro", "251010", "TOI-1") not in out
 
@@ -256,10 +264,21 @@ def test_precision_rows_choose_visible_runs_and_each_telescopes_settings(tmp_pat
             conn.execute("INSERT INTO frames (instrument, obsdate, object, ccd, filter, filename, focus) "
                          "VALUES ('sinistro','251009','A',0,'ip',?,?)", (prefix + '-frame', focus))
 
+        conn.execute("INSERT INTO summaries (instrument, obsdate, object, ccd, filter, telescope, exptime, "
+                     "read_mode, nframes) VALUES ('sinistro','251009','A',0,'ip','elp1m008',35,'full_frame',150)")
+        conn.execute("UPDATE frames SET read_mode=CASE WHEN filename LIKE 'elp1m008%' "
+                     "THEN 'central_2k_2x2' ELSE 'full_frame' END")
+        for i in range(3):
+            conn.execute("INSERT INTO frames (instrument, obsdate, object, ccd, filter, filename, focus, read_mode) "
+                         "VALUES ('sinistro','251009','A',0,'ip',?,5,'full_frame')", (f'elp1m008-other-{i}',))
+
     runs = [_run("hidden", "1m0-06"), _run("six", "1m0-06"), _run("eight", "1m0-08")]
-    for run in runs:
-        run.run_name = run.run_id
     outputs = {r.run_id: {"bands": {"ip": {"csv": {"file": "lc.csv"}}}} for r in runs}
+    outputs["eight"].update(site="elp", mode="central_2k_2x2")
+    if status == "full":
+        legacy = _run("")
+        runs.append(legacy)
+        outputs[None] = dict(outputs["eight"], telescope="1m0-08")
     (tmp_path / "lc.csv").write_text("BJD_TDB,Flux\n2461000,1\n2461000.001,1\n")
     monkeypatch.setattr(photometry, "list_photometry_runs", lambda *args: (runs, outputs))
     monkeypatch.setattr(photometry, "run_output_dir", lambda *args: tmp_path)
@@ -269,6 +288,7 @@ def test_precision_rows_choose_visible_runs_and_each_telescopes_settings(tmp_pat
     monkeypatch.setattr(web, "_viewer_denied", lambda: frozenset({"SECRET"}))
     monkeypatch.setattr(web, "_product_visibility", lambda denied: SimpleNamespace(hidden=lambda *args: args[-1] == "hidden"))
     rows = json.loads(web.api_target_precision("A").body)["rows"]
+    assert [r["run_id"] for r in rows] == ["six", "eight"]
     assert [(r["run_id"], r["exptime_s"], r["read_mode"], r["defocus_mm"]) for r in rows] == [
         ("six", 15, "full_frame", 2), ("eight", 5, "central_2k_2x2", 0)
     ]

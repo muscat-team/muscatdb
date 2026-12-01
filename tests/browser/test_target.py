@@ -175,11 +175,11 @@ def test_precision_section_ranks_science_settings_and_lists_tests_per_night(page
     settings = page.locator("#precision-settings-table tbody tr")
     expect(settings).to_have_count(1)
     (only,) = _row_texts(page, "precision-settings-table")
-    assert (only["Instrument"], only["Mode"], only["Band"]) == ("sinistro", "fast", "i")
-    assert only["Exp (s)"] == "30" and only["N"] == "1"
-    assert only["Duty"] == "0.35"  # 30 s exposures at the light curve's 86.4 s cadence
+    assert (only["Instrument"], only["Mode"], only["Band"]) == ("sinistro", "central_2k_2x2", "i")
+    assert only["Exp (s)"] == "—" and only["N"] == "1"
+    assert only["Duty"] == "—"  # The seeded obslog uses a different read mode.
     assert "precision-single" in (settings.first.get_attribute("class") or "")
-    assert only["Defocus (mm)"] == "0"  # the seeded sinistro frames are in focus
+    assert only["Defocus (mm)"] == "—"
 
     rows_fold = page.locator("#precision-rows-details")
     assert not rows_fold.evaluate("e => e.open")

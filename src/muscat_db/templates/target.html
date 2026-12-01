@@ -320,10 +320,10 @@
       }
 
       const TIP = {
-        sigma10: "Light-curve scatter averaged in 10-minute bins (ppt): the robust spread of differences between neighbouring bin means, so a transit or slow trend barely moves it. Readout overhead counts through the cadence, so different exposures, read modes and binning compare directly. Lower is better. — for light curves shorter than {{ '%g'|format(precision_min_hours) }} h, where so few bins give no usable spread.",
+        sigma10: "Light-curve scatter averaged in 10-minute bins (ppt): the robust spread of differences between neighbouring bin means, so a transit or slow trend barely moves it. Readout overhead counts through the cadence, so different exposures, read modes and binning compare directly. Lower is better. — for light curves shorter than {{ '%g'|format(precision_min_hours) }} h, or when gaps leave too few adjacent bin pairs.",
         sigma10Exp: "prose2's expected per-point noise scaled to 10 minutes as white noise (ppt).",
         ratio: "prose2's achieved point-to-point scatter over its expected noise. 1 means the light curve reaches the noise budget. Needs a run from a prose2 that writes the noise budget.",
-        beta: "σ10 over prose2's point-to-point scatter binned to 10 minutes as white noise. Above 1: correlated noise that does not average down.",
+        beta: "σ10 over prose2's point-to-point scatter binned to 10 minutes as white noise. Above 1 indicates excess bin-to-bin scatter. Slower correlations can still be present near 1.",
         duty: "Exposure time over cadence: the fraction of time spent collecting light.",
         defocus: "Telescope defocus (mm, in 0.5 mm steps) logged by LCO instruments (FOCPOSN), the value with the most frames in that band. — for MuSCAT and MuSCAT2, which log an absolute focus position instead; compare FWHM for those.",
         fwhm: "Median stellar FWHM in the light curve (pixels), from seeing plus any defocus. Pixel scales differ between instruments.",

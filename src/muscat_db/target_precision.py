@@ -18,6 +18,7 @@ from __future__ import annotations
 import math
 import statistics
 from collections.abc import Iterable, Mapping
+from dataclasses import replace
 from functools import lru_cache
 from pathlib import Path
 
@@ -69,7 +70,7 @@ def binned_scatter(t_days: np.ndarray, flux: np.ndarray, bin_s: float = DEFAULT_
     at least :data:`MIN_POINTS_PER_BIN` finite frames gives one mean. The
     scatter is the MAD sigma of consecutive bin-mean differences over sqrt(2),
     so a transit or a slow trend barely moves it. Returns ``(None, n_bins)``
-    when there are fewer than :data:`MIN_BINS` bins.
+    when there are fewer than ``MIN_BINS - 1`` adjacent pairs.
     """
     t = np.asarray(t_days, dtype=float)
     f = np.asarray(flux, dtype=float)
@@ -82,9 +83,10 @@ def binned_scatter(t_days: np.ndarray, flux: np.ndarray, bin_s: float = DEFAULT_
     sums = np.bincount(idx, weights=f)
     keep = counts >= MIN_POINTS_PER_BIN
     means = sums[keep] / counts[keep]
-    if means.size < MIN_BINS:
+    adjacent = np.diff(np.flatnonzero(keep)) == 1
+    d = np.diff(means)[adjacent]
+    if d.size < MIN_BINS - 1:
         return None, int(means.size)
-    d = np.diff(means)
     mad = np.median(np.abs(d - np.median(d)))
     return float(MAD_TO_SIGMA * mad / math.sqrt(2)), int(means.size)
 
@@ -132,18 +134,25 @@ def lightcurve_stats(path: Path) -> dict | None:
     return _lightcurve_stats_cached(str(path), mtime_ns)
 
 
-def latest_runs(runs: Iterable) -> list:
+def latest_runs(inst: str, runs: Iterable, outputs: Mapping) -> list:
     """The newest finished run of each (site, telescope), from newest-first ``runs``.
 
     A night's runs on different telescopes are separate datasets; runs on the
     same telescope are re-reductions, of which only the most recent counts.
     Test runs are skipped.
     """
+    from muscat_db import photometry as phot
+
     chosen: dict[tuple[str, str], object] = {}
     for run in runs:
         if run.run_type != "full":
             continue
-        chosen.setdefault((run.site, run.telescope), run)
+        out = outputs.get(run.run_id or None) or {}
+        site = out.get("site") or run.site
+        telescope = out.get("telescope") or run.telescope
+        if telescope.startswith("tel") and telescope[3:].isdigit():
+            telescope = phot._telescope_token_to_value(telescope[3:], inst)
+        chosen.setdefault((site, telescope), replace(run, site=site, telescope=telescope))
     return list(chosen.values())
 
 
@@ -240,7 +249,7 @@ def dataset_rows(
 ) -> list[dict]:
     """Rows for one dataset: each band of the newest run per telescope.
 
-    ``settings`` maps a telescope prefix and band label to the obslog's dominant ``exptime``,
+    ``settings`` maps a telescope prefix and band label to read modes ordered by frame count, each with its dominant ``exptime``,
     ``read_mode`` and ``defocus_mm`` for that night (see :func:`band_label`).
     """
     from muscat_db import photometry as phot
@@ -248,13 +257,11 @@ def dataset_rows(
     runs, outputs = phot.list_photometry_runs(inst, date, target)
     rows = []
     visible = (r for r in runs if not visibility.hidden("photometry", inst, date, target, r.run_id))
-    for run in latest_runs(visible):
+    for run in latest_runs(inst, visible, outputs):
         out = outputs.get(run.run_id or None) or {}
         run_dir = phot.run_output_dir(inst, date, target, run.run_id or None)
-        site = out.get("site") or run.site
-        telescope = out.get("telescope") or run.telescope
-        if telescope.startswith("tel") and telescope[3:].isdigit():
-            telescope = phot._telescope_token_to_value(telescope[3:], inst)
+        site, telescope = run.site, run.telescope
+        mode = (out.get("mode") or run.mode) if inst in phot.MULTISITE_MODES else ""
         scopes = {scope for scope, _ in settings}
         matches = [scope for scope in scopes if (not site or scope.startswith(site))
                    and (not telescope or scope[3:] == telescope.replace("-", ""))]
@@ -266,7 +273,9 @@ def dataset_rows(
             if stats is None:
                 continue
             label = band_label(band)
-            setting = settings.get((scope, label)) or {}
+            modes = settings.get((scope, label), {})
+            # The obslog query orders settings by frame count, most common first.
+            setting = modes.get(mode.lower(), {}) if mode else next(iter(modes.values()), {})
             row = band_row(stats, budgets.get(band), setting.get("exptime"), setting.get("defocus_mm"))
             chips = _normalize_filters([band])
             rows.append({
@@ -280,7 +289,7 @@ def dataset_rows(
                 "band": band,
                 "band_label": label,
                 "band_chip": chips[0] if chips else {"label": band, "color": "other", "narrow": False},
-                "read_mode": setting.get("read_mode") or "",
+                "read_mode": setting.get("read_mode") or mode or "",
                 **row,
             })
     return rows

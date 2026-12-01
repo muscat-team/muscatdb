@@ -1717,11 +1717,11 @@ def api_target_harps_rv(name: str = ""):
 def _dominant_band_settings(
     db: str, datasets: list[dict], denied: frozenset[str]
 ) -> dict[tuple[str, str, str], dict[tuple[str, str], dict]]:
-    """``(inst, date, object) -> (telescope, band label) -> {exptime, read_mode, defocus_mm}`` from the obslog.
+    """``(inst, date, object) -> (telescope, band label) -> read mode -> {exptime, read_mode, defocus_mm}`` from the obslog.
 
     A night can mix settings (a few focus or test frames next to the science
     sequence), so each band takes the exposure time and read mode with the
-    most frames, and separately the defocus with the most frames. Defocus is
+    most frames within each mode, and the most frequent defocus in that mode. Defocus is
     None for instruments that log an absolute focus position (see
     :data:`target_precision.DEFOCUS_INSTRUMENTS`).
     """
@@ -1736,7 +1736,8 @@ def _dominant_band_settings(
             f"""SELECT instrument, obsdate, object, COALESCE(telescope, ''), filter, exptime, read_mode, SUM(nframes)
                 FROM summaries
                 WHERE object IN ({placeholders}) AND {visible_clause}
-                GROUP BY instrument, obsdate, object, COALESCE(telescope, ''), filter, exptime, read_mode""",
+                GROUP BY instrument, obsdate, object, COALESCE(telescope, ''), filter, exptime, read_mode
+                ORDER BY SUM(nframes) DESC, read_mode, exptime""",
             [*objects, *visible_params],
         ).fetchall()
         step = target_precision.DEFOCUS_STEP_MM
@@ -1744,34 +1745,32 @@ def _dominant_band_settings(
         scope = """CASE WHEN instrument IN ('sinistro', 'sbig', 'qhy600') AND instr(filename, '-') > 0
                         THEN substr(filename, 1, instr(filename, '-') - 1) ELSE '' END"""
         focus_rows = conn.execute(
-            f"""SELECT instrument, obsdate, object, {scope}, filter, ROUND(ABS(focus) / ?) * ?, COUNT(*)
+            f"""SELECT instrument, obsdate, object, {scope}, filter, LOWER(COALESCE(read_mode, '')), ROUND(ABS(focus) / ?) * ?, COUNT(*)
                 FROM frames
                 WHERE object IN ({placeholders}) AND focus IS NOT NULL AND {visible_clause}
-                GROUP BY instrument, obsdate, object, {scope}, filter, ROUND(ABS(focus) / ?)""",
+                GROUP BY instrument, obsdate, object, {scope}, filter, LOWER(COALESCE(read_mode, '')), ROUND(ABS(focus) / ?)""",
             [step, step, *objects, *visible_params, step],
         ).fetchall()
-    best: dict[tuple[str, str, str], dict[tuple[str, str], tuple[int, dict]]] = {}
-    for inst, date, obj, telescope, filt, exptime, read_mode, nframes in rows:
-        if (inst, date, obj) not in keys or not filt:
-            continue
-        bands = best.setdefault((inst, date, obj), {})
-        label = (telescope, target_precision.band_label(filt))
-        if label not in bands or (nframes or 0) > bands[label][0]:
-            bands[label] = (nframes or 0, {"exptime": exptime, "read_mode": read_mode or ""})
-    defocus: dict[tuple[str, str, str, tuple[str, str]], tuple[int, float]] = {}
-    for inst, date, obj, telescope, filt, focus_mm, nframes in focus_rows:
+    defocus = {}
+    for inst, date, obj, telescope, filt, mode, focus_mm, nframes in focus_rows:
         if (inst, date, obj) not in keys or not filt or inst not in target_precision.DEFOCUS_INSTRUMENTS:
             continue
-        key = (inst, date, obj, (telescope, target_precision.band_label(filt)))
+        key = (inst, date, obj, telescope, target_precision.band_label(filt), mode)
         if key not in defocus or nframes > defocus[key][0]:
             defocus[key] = (nframes, focus_mm)
-    return {
-        k: {
-            label: {**v[1], "defocus_mm": defocus.get((*k, label), (0, None))[1]}
-            for label, v in bands.items()
-        }
-        for k, bands in best.items()
-    }
+
+    settings = {}
+    for inst, date, obj, telescope, filt, exptime, read_mode, _count in rows:
+        if (inst, date, obj) not in keys or not filt:
+            continue
+        label = target_precision.band_label(filt)
+        mode = (read_mode or "").lower()
+        bands = settings.setdefault((inst, date, obj), {})
+        modes = bands.setdefault((telescope, label), {})
+        if mode not in modes:
+            focus = defocus.get((inst, date, obj, telescope, label, mode))
+            modes[mode] = {"exptime": exptime, "read_mode": read_mode or "", "defocus_mm": focus[1] if focus else None}
+    return settings
 
 
 @target_router.get("/precision", response_class=JSONResponse)
