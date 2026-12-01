@@ -2091,3 +2091,8 @@ body.chat-popout #minimize-chat {
     margin-bottom: 0.2rem;
     border-bottom: 1px solid var(--border);
 }
+
+/* Target page precision section: a setting seen on one night only. */
+#precision-settings-table tr.precision-single td {
+    color: var(--text-dim);
+}

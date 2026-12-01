@@ -117,6 +117,7 @@ from muscat_db.auth import (
     csrf_error as _csrf_error,
 )
 from muscat_db import transit_fit as fit
+from muscat_db import target_precision
 from muscat_db import lc_upload
 from muscat_db.instruments import EXTERNAL_INSTRUMENT
 from muscat_db import ttv_fit as ttv
@@ -1722,6 +1723,7 @@ def target_page(name: str = ""):
             last_updated=last_updated,
             harps_match_arcsec=_HARPS_MATCH_ARCSEC,
             lamost_match_arcsec=_LAMOST_MATCH_ARCSEC,
+            precision_min_hours=target_precision.MIN_BINS * target_precision.DEFAULT_BIN_S / 3600,
             target_tic_id=target_tic_id,
             exofop_target_id=target_tic_id or norm_name,
             has_jwst_data=has_jwst_data,
@@ -1751,6 +1753,95 @@ def api_target_harps_rv(name: str = ""):
         "match_arcsec": _HARPS_MATCH_ARCSEC,
         "has_data": bool(harps_rv.get("total_rows")),
         "harps_rv": harps_rv,
+    })
+
+
+def _dominant_band_settings(
+    db: str, datasets: list[dict], denied: frozenset[str]
+) -> dict[tuple[str, str, str], dict[tuple[str, str], dict]]:
+    """``(inst, date, object) -> (telescope, band label) -> read mode -> {exptime, read_mode, defocus_mm}`` from the obslog.
+
+    A night can mix settings (a few focus or test frames next to the science
+    sequence), so each band takes the exposure time and read mode with the
+    most frames within each mode, and the most frequent defocus in that mode. Defocus is
+    None for instruments that log an absolute focus position (see
+    :data:`target_precision.DEFOCUS_INSTRUMENTS`).
+    """
+    keys = {(d["instrument"], d["date"], d["object"]) for d in datasets}
+    if not keys:
+        return {}
+    objects = sorted({k[2] for k in keys})
+    placeholders = ",".join("?" for _ in objects)
+    visible_clause, visible_params = _sql_not_denied(denied)
+    with get_conn(db) as conn:
+        rows = conn.execute(
+            f"""SELECT instrument, obsdate, object, COALESCE(telescope, ''), filter, exptime, read_mode, SUM(nframes)
+                FROM summaries
+                WHERE object IN ({placeholders}) AND {visible_clause}
+                GROUP BY instrument, obsdate, object, COALESCE(telescope, ''), filter, exptime, read_mode
+                ORDER BY SUM(nframes) DESC, read_mode, exptime""",
+            [*objects, *visible_params],
+        ).fetchall()
+        step = target_precision.DEFOCUS_STEP_MM
+        # Frame filenames carry the same physical LCO prefix as summaries.telescope.
+        scope = """CASE WHEN instrument IN ('sinistro', 'sbig', 'qhy600') AND instr(filename, '-') > 0
+                        THEN substr(filename, 1, instr(filename, '-') - 1) ELSE '' END"""
+        focus_rows = conn.execute(
+            f"""SELECT instrument, obsdate, object, {scope}, filter, LOWER(COALESCE(read_mode, '')), ROUND(ABS(focus) / ?) * ?, COUNT(*)
+                FROM frames
+                WHERE object IN ({placeholders}) AND focus IS NOT NULL AND {visible_clause}
+                GROUP BY instrument, obsdate, object, {scope}, filter, LOWER(COALESCE(read_mode, '')), ROUND(ABS(focus) / ?)""",
+            [step, step, *objects, *visible_params, step],
+        ).fetchall()
+    defocus = {}
+    for inst, date, obj, telescope, filt, mode, focus_mm, nframes in focus_rows:
+        if (inst, date, obj) not in keys or not filt or inst not in target_precision.DEFOCUS_INSTRUMENTS:
+            continue
+        key = (inst, date, obj, telescope, target_precision.band_label(filt), mode)
+        if key not in defocus or nframes > defocus[key][0]:
+            defocus[key] = (nframes, focus_mm)
+
+    settings = {}
+    for inst, date, obj, telescope, filt, exptime, read_mode, _count in rows:
+        if (inst, date, obj) not in keys or not filt:
+            continue
+        label = target_precision.band_label(filt)
+        mode = (read_mode or "").lower()
+        bands = settings.setdefault((inst, date, obj), {})
+        modes = bands.setdefault((telescope, label), {})
+        if mode not in modes:
+            focus = defocus.get((inst, date, obj, telescope, label, mode))
+            modes[mode] = {"exptime": exptime, "read_mode": read_mode or "", "defocus_mm": focus[1] if focus else None}
+    return settings
+
+
+@target_router.get("/precision", response_class=JSONResponse)
+def api_target_precision(name: str = ""):
+    """Achieved photometric precision per dataset and per observing setting."""
+    norm_name = _normalize_target_name(name)
+    if not norm_name:
+        return JSONResponse({"ok": False, "error": "Target name is required"}, status_code=400)
+    db = _db_path()
+    denied = _viewer_denied()
+    datasets, _last_updated = _get_datasets_for_normalized_target(db, norm_name, denied)
+    reduced = [d for d in datasets if d["phot"] in {"partial", "full"}]
+    settings = _dominant_band_settings(db, reduced, denied)
+    rows = []
+    visibility = _product_visibility(denied)
+    for d in reduced:
+        key = (d["instrument"], d["date"], d["object"])
+        try:
+            rows.extend(target_precision.dataset_rows(*key, settings.get(key, {}), visibility))
+        except Exception:
+            logger.exception("precision rows failed for %s %s %s", *key)
+    return JSONResponse({
+        "ok": True,
+        "target": norm_name,
+        "bin_minutes": target_precision.DEFAULT_BIN_S / 60,
+        "min_science_points": target_precision.MIN_SCIENCE_POINTS,
+        "n_test": sum(1 for r in rows if r["is_test"]),
+        "settings": target_precision.summarize(rows),
+        "rows": rows,
     })
 
 
