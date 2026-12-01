@@ -504,6 +504,23 @@ tr.filter-row th input.invalid { border-color: var(--red); }
   pointer-events: none;
 }
 #status-bar.visible { transform: translateY(0); }
+/* Expired Cloudflare Access session (#510): pinned above the page content,
+   since every request fails until the user reloads. */
+#session-expired {
+  position: fixed; top: 0.75rem; left: 50%;
+  transform: translateX(-50%);
+  max-width: calc(100% - 2rem);
+  display: flex; align-items: center; gap: 0.75rem;
+  padding: 0.5rem 0.75rem 0.5rem 1rem;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--red);
+  border-left-width: 4px;
+  border-radius: 6px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.18);
+  font-size: 0.85rem;
+  z-index: 10000;
+}
 #status-bar .dot {
   width: 8px; height: 8px; border-radius: 50%;
   background: var(--accent2);
