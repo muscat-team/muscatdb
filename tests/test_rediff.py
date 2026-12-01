@@ -422,3 +422,28 @@ def test_selection_for_successful_band_in_requested_band_set(tmp_path, bands):
     assert rd.input_selection(csv, "sinistro")["comparisons"] == [7]
     np.savez(tmp_path / f"{prefix}_gp_rp_ip_250512_full_flux_datacube.npz", **fields)
     assert rd.input_selection(csv, "sinistro") is None
+
+
+@pytest.mark.parametrize("changed", [GP_CSV, RP_CSV])
+def test_concurrent_change_keeps_saved_fit_inputs(run_dir, tmp_path, monkeypatch, changed):
+    from muscat_db import transit_fit as fit
+
+    dest = tmp_path / "fit"
+    dest.mkdir()
+    saved = {name: f"saved {name}".encode() for name in (GP_CSV, RP_CSV, "fit.yaml", "sys.yaml", "meta.yaml")}
+    for name, data in saved.items():
+        (dest / name).write_bytes(data)
+    original_copy = fit._copy_lightcurve_for_timer
+
+    def copy_during_apply(source, *args):
+        copied = original_copy(source, *args)
+        if source.name == RP_CSV:
+            with (source.parent / changed).open("a") as stream:
+                stream.write("2460807.86,1.001,0.002\n")
+        return copied
+
+    monkeypatch.setattr(fit, "_copy_lightcurve_for_timer", copy_during_apply)
+    monkeypatch.setattr(fit, "fit_output_dir", lambda *args: dest)
+    result = fit.start_fit(INST, DATE, TARGET, {"tc_pred": "2460807.84"}, test_run=True)
+    assert result == {"ok": False, "error": f"{changed} changed while preparing fit inputs. Retry the fit."}
+    assert {p.name: p.read_bytes() for p in dest.iterdir()} == saved

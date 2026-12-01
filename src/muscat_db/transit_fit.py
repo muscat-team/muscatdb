@@ -1429,6 +1429,19 @@ def _copy_lightcurve_for_timer(
     return kept, dropped
 
 
+class _FitInputChanged(ValueError):
+    def __init__(self, path: pathlib.Path):
+        super().__init__(f"{path.name} changed while preparing fit inputs. Retry the fit.")
+
+
+def _input_stamp(path: pathlib.Path) -> tuple[int, int, int]:
+    try:
+        stat = path.stat()
+    except FileNotFoundError as exc:
+        raise _FitInputChanged(path) from exc
+    return stat.st_dev, stat.st_ino, stat.st_ctime_ns
+
+
 def _write_fit_inputs(
     rdir: pathlib.Path,
     inst: str,
@@ -1457,6 +1470,42 @@ def _write_fit_inputs(
     recorded in meta.yaml so run discovery never has to parse the directory
     name.
     """
+    stamps = {path: _input_stamp(path) for path in csvs}
+    with tempfile.TemporaryDirectory(dir=rdir) as tmp:
+        stage = pathlib.Path(tmp)
+        aliases = _prepare_fit_inputs(stage, inst, date, target, csvs, options,
+                                      site, mode, run_name, run_id, run_type, telescope)
+        for path, stamp in stamps.items():
+            if _input_stamp(path) != stamp:
+                raise _FitInputChanged(path)
+        _publish_fit_inputs(stage, rdir)
+    return aliases
+
+
+def _publish_fit_inputs(stage: pathlib.Path, rdir: pathlib.Path) -> None:
+    """Replace prepared files together, restoring earlier replacements on a filesystem error."""
+    files = list(stage.iterdir())
+    previous = stage / ".previous"
+    previous.mkdir()
+    published = []
+    try:
+        for source in files:
+            dest = rdir / source.name
+            if dest.exists():
+                os.link(dest, previous / dest.name)
+            source.replace(dest)
+            published.append(dest)
+    except OSError:
+        for dest in reversed(published):
+            old = previous / dest.name
+            if old.exists():
+                old.replace(dest)
+            else:
+                dest.unlink()
+        raise
+
+
+def _prepare_fit_inputs(rdir, inst, date, target, csvs, options, site, mode, run_name, run_id, run_type, telescope):
     from muscat_db.lc_upload import upload_covariates
 
     covariates = selected_covariates(options)
@@ -1465,12 +1514,13 @@ def _write_fit_inputs(
     covariates_dropped: dict[str, dict[str, str]] = {}
     input_selections = {}
     for c in csvs:
-        before = c.stat()
         selection = rediff.input_selection(c, inst)
-        copied = _copy_lightcurve_for_timer(c, rdir / c.name, upload_covariates(c), allowed)
-        after = c.stat()
-        if (before.st_ino, before.st_ctime_ns) != (after.st_ino, after.st_ctime_ns):
-            raise ValueError(f"{c.name} changed while preparing fit inputs. Retry the fit.")
+        try:
+            copied = _copy_lightcurve_for_timer(c, rdir / c.name, upload_covariates(c), allowed)
+        except FileNotFoundError as exc:
+            if not c.exists():
+                raise _FitInputChanged(c) from exc
+            raise
         input_selections[c.name] = selection
         if copied is not None:
             covariates_fitted[c.name], drops = copied
@@ -1981,6 +2031,8 @@ def compute_logp(inst: str, date: str, target: str, options: dict, selected_csvs
 
         value = line.split("=", 1)[1].strip() if "=" in line else line
         return {"ok": True, "logp": value, "text": line}
+    except _FitInputChanged as exc:
+        return {"ok": False, "error": str(exc)}
     finally:
         shutil.rmtree(tmpdir, ignore_errors=True)
 
@@ -2248,6 +2300,10 @@ def start_fit(
             logf.write(f"\nfailed to launch fitting: {exc}\n")
             logf.close()
             return {"ok": False, "error": jobs.server_fault("The server could not start the transit fit", exc)}
+    except _FitInputChanged as exc:
+        if claimed_slot:
+            abandon_claimed_launch(get_job_store(), "transit_fit", key, launch_row, str(exc), previous=previous)
+        return {"ok": False, "error": str(exc)}
     except BaseException:
         if claimed_slot:
             abandon_claimed_launch(get_job_store(), "transit_fit", key, launch_row, "Launch failed before the process started", previous=previous)
