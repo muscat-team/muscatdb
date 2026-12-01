@@ -8636,7 +8636,7 @@ def jobs_rerun(request: Request, payload: dict = Body(...)):
     guard = _ReplaceGuard(job["type"], *guard_place, target, _confirm_of(payload))
     if job["type"] == "photometry":
         result = phot.start_run(inst, date, target, options=options, test_run=p.get("test_run", True), user_name=user_name,
-                                authorize_run=guard)
+                                authorize_run=guard, denied=_viewer_denied())
     elif job["type"] == "transit_fit":
         result = fit.start_fit(inst, date, target, options=options, test_run=p.get("test_run", False), selected_csvs=_restrict_csv_selection(inst, date, target, p.get("selected_csvs")), user_name=user_name,
                                authorize_run=guard)
@@ -8859,7 +8859,7 @@ def photometry_run(request: Request, payload: phot_api.RunRequest):
         return phot_api.response(phot_api.ActionResponse, {"ok": False, "error": telescope_err}, status_code=400)
     guard = _ReplaceGuard("photometry", inst, date, target, _confirm_of(payload))
     result = guard.after(phot.start_run(inst, date, target, options=options, test_run=test_run, user_name=user_name,
-                                        authorize_run=guard))
+                                        authorize_run=guard, denied=_viewer_denied()))
     if result.get("ok"):
         return phot_api.response(phot_api.ActionResponse, result)
     # 429 when a per-user job cap refused the launch (issue #265), 400 otherwise.
@@ -8883,7 +8883,7 @@ def photometry_command(payload: phot_api.CommandRequest):
     hidden = _night_hidden(inst, date, target)
     error = None
     if not hidden:
-        options, error = phot.with_observed_bands(inst, date, target, options)
+        options, error = phot.with_observed_bands(inst, date, target, options, _viewer_denied())
     error = error or phot.validate_run_options(phot.normalize_run_options(options), inst=inst)
     if not error and not hidden:
         error = _site_required_error(_db_path(), inst, date, target, options)

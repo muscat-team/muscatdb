@@ -3623,11 +3623,13 @@ class TestLaunchBands:
 
     @staticmethod
     def _frames(tmp_path, inst, date, target, rows):
+        """Insert frames from ``(filename, filter)`` or ``(filename, filter, read_mode)`` rows."""
         import sqlite3
         with sqlite3.connect(tmp_path / "muscat.db") as conn:
             conn.executemany(
-                "INSERT INTO frames (instrument, obsdate, ccd, filename, object, filter) VALUES (?, ?, ?, ?, ?, ?)",
-                [(inst, date, 0, filename, target, filt) for filename, filt in rows],
+                "INSERT INTO frames (instrument, obsdate, ccd, filename, object, filter, read_mode) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                [(inst, date, 0, row[0], target, row[1], row[2] if len(row) > 2 else None) for row in rows],
             )
 
     def _two_elp_telescopes(self, tmp_path):
@@ -3681,6 +3683,34 @@ class TestLaunchBands:
                                 {"bands": ["gp", "rp"], "site": "elp", "telescope": "1m0-08"})
         assert result["ok"] is False
         assert "no frames in gp, rp" in result["error"]
+
+    def test_bands_follow_the_chosen_read_mode(self, client, tmp_path):
+        # prose2 keeps only the chosen --mode's frames, so the other mode's filter has none.
+        self._frames(tmp_path, "sinistro", "250710", "HIP67522", [
+            ("elp1m008-fa05-20250710-0010-e91", "gp", "full_frame"),
+            ("elp1m008-fa05-20250710-0011-e91", "zs", "central_2k_2x2"),
+        ])
+        body = self._command(client, "sinistro", "250710", "HIP67522",
+                             {"site": "elp", "telescope": "1m0-08", "mode": "full_frame"})
+        assert body["error"] is None
+        assert self._bands(body["command"]) == ["gp"]
+
+    def test_selection_without_frames_is_refused(self, client, tmp_path):
+        # The obslog knows the night, so an empty selection is an error, not a fallback.
+        self._two_elp_telescopes(tmp_path)
+        options = {"site": "elp", "telescope": "1m0-05"}
+        body = self._command(client, "sinistro", "250710", "HIP67522", options)
+        assert body["error"] == "no frames for HIP67522 on 250710 with elp 1m0-05"
+        result = phot.start_run("sinistro", "250710", "HIP67522", options)
+        assert result == {"ok": False, "error": "no frames for HIP67522 on 250710 with elp 1m0-05"}
+
+    def test_frames_of_denied_proposals_do_not_count(self, client, tmp_path):
+        import sqlite3
+        self._frames(tmp_path, INST, DATE, TARGET, [("a.fits", "g"), ("b.fits", "z_s")])
+        with sqlite3.connect(tmp_path / "muscat.db") as conn:
+            conn.execute("UPDATE frames SET proposal_id = 'SECRET-1' WHERE filename = 'b.fits'")
+        assert phot.observed_bands(INST, DATE, TARGET) == ["gp", "zs"]
+        assert phot.observed_bands(INST, DATE, TARGET, denied=frozenset({"SECRET-1"})) == ["gp"]
 
     def test_muscat_night_without_one_camera(self, client, tmp_path):
         self._frames(tmp_path, INST, DATE, TARGET, [("a.fits", "g"), ("b.fits", "r"), ("c.fits", "i")])

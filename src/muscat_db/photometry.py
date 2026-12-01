@@ -904,56 +904,75 @@ def telescope_filename_re(inst: str) -> re.Pattern:
     return re.compile(rf"^[a-z]{{3}}{prefix}(\d{{2}})-")
 
 
-def observed_bands(inst: str, date: str, target: str, site: str = "", telescope: str = "") -> list[str]:
+def observed_bands(
+    inst: str, date: str, target: str, site: str = "", telescope: str = "", mode: str = "",
+    denied: frozenset[str] = frozenset(),
+) -> list[str] | None:
     """``--bands`` tokens that the obslog has frames in for this night and target.
 
-    On a multi-site instrument a chosen ``site`` and ``telescope`` narrow the
-    frames by filename prefix (``elp1m008-``), because two telescopes on one
-    night can use different filters. Returns ``[]`` when the obslog has no
-    filters for the night or cannot be read, so the caller keeps its bands.
+    Only frames from proposals outside ``denied`` count. On a multi-site
+    instrument a chosen ``site``, ``telescope`` and read ``mode`` narrow the
+    frames as ``--site``, ``--telescope`` and ``--mode`` do for prose2, because
+    two telescopes or modes on one night can use different filters. Returns
+    ``None`` when the obslog has no filters for the night or cannot be read,
+    and ``[]`` when it has some but none in the chosen selection.
     """
+    clause, params = database.sql_not_denied(denied)
     try:
         with database.get_conn(database.db_path(), readonly=True) as conn:
             rows = conn.execute(
-                "SELECT filter, filename FROM frames WHERE instrument = ? AND obsdate = ? AND object = ? "
-                "AND filter IS NOT NULL AND filter != ''",
-                (inst, date, target),
+                "SELECT filter, filename, read_mode FROM frames WHERE instrument = ? AND obsdate = ? AND object = ? "
+                f"AND filter IS NOT NULL AND filter != '' AND {clause}",
+                (inst, date, target, *params),
             ).fetchall()
     except (sqlite3.Error, OSError):
         logger.warning("could not read the obslog filters for %s/%s/%s", inst, date, target, exc_info=True)
-        return []
+        return None
+    if not rows:
+        return None
     site = (site or "").strip().lower()
     unit = (telescope or "").strip().lower().rsplit("-", 1)[-1]
-    if inst in MULTISITE_INSTRUMENTS and (site or unit):
+    mode = (mode or "").strip().lower()
+    if inst in MULTISITE_INSTRUMENTS and (site or unit or mode):
         tel_re = telescope_filename_re(inst)
 
-        def chosen(filename: str | None) -> bool:
+        def chosen(filename: str | None, read_mode: str | None) -> bool:
             name = (filename or "").lower()
             match = tel_re.match(name)
-            return name.startswith(site) and (not unit or (match is not None and match.group(1) == unit))
+            return (
+                name.startswith(site)
+                and (not unit or (match is not None and match.group(1) == unit))
+                and (not mode or (read_mode or "").lower() == mode)
+            )
 
-        rows = [row for row in rows if chosen(row[1])]
+        rows = [row for row in rows if chosen(row[1], row[2])]
     return bands_from_filters(sorted({row[0] for row in rows}))
 
 
-def with_observed_bands(inst: str, date: str, target: str, options: dict | None) -> tuple[dict, str | None]:
+def with_observed_bands(
+    inst: str, date: str, target: str, options: dict | None, denied: frozenset[str] = frozenset(),
+) -> tuple[dict, str | None]:
     """Limit a launch's bands to those with frames: ``(options, error)``.
 
     prose2 counts a requested band with no frames as a failed band, so the run
     would end in PARTIAL FAILURE (#513). Without ``bands`` the launch takes the
-    bands observed for this night, target and chosen telescope. Requested bands
-    with no frames are dropped, and the launch is refused only when none is
-    left. When the obslog has no filters for the night, ``options`` is returned
-    unchanged.
+    bands observed for this night, target and chosen site, telescope and mode.
+    Requested bands with no frames are dropped, and the launch is refused when
+    none is left or the selection has no frames at all. When the obslog has no
+    filters for the night, ``options`` is returned unchanged.
     """
     options = dict(options or {})
     o = normalize_run_options(options)
-    multisite = inst in MULTISITE_INSTRUMENTS
-    site = (o.get("site") or "") if multisite else ""
-    telescope = (o.get("telescope") or "") if multisite else ""
-    observed = observed_bands(inst, date, target, site, telescope)
-    if not observed:
+    site = (o.get("site") or "") if inst in MULTISITE_INSTRUMENTS else ""
+    telescope = (o.get("telescope") or "") if inst in MULTISITE_INSTRUMENTS else ""
+    mode = (o.get("mode") or "") if inst in MULTISITE_MODES else ""
+    observed = observed_bands(inst, date, target, site, telescope, mode, denied)
+    if observed is None:
         return options, None
+    selection = " ".join(p for p in (site, telescope, mode) if p)
+    where = f"{target} on {date}" + (f" with {selection}" if selection else "")
+    if not observed:
+        return options, f"no frames for {where}"
     if "bands" not in options:
         options["bands"] = observed
         return options, None
@@ -962,11 +981,7 @@ def with_observed_bands(inst: str, date: str, target: str, options: dict | None)
         return options, None  # validate_run_options reports the empty selection
     kept = [b for b in requested if _FILTER_BAND_ALIAS.get(b, b) in observed]
     if not kept:
-        scope = " on " + " ".join(p for p in (site, telescope) if p) if site or telescope else ""
-        return options, (
-            f"no frames in {', '.join(requested)} for {target} on {date}{scope}; "
-            f"observed bands: {', '.join(observed)}"
-        )
+        return options, f"no frames in {', '.join(requested)} for {where}; observed bands: {', '.join(observed)}"
     if len(kept) < len(requested):
         logger.info(
             "%s/%s/%s: dropping requested bands with no frames: %s",
@@ -2431,13 +2446,15 @@ def start_run(
     test_run: bool = True,
     user_name: str | None = None,
     authorize_run: Callable[[str], None] | None = None,
+    denied: frozenset[str] = frozenset(),
 ) -> dict:
     """Launch a reduction in the background. Returns ``{ok, key}`` or
     ``{ok: False, error}``. A run already in flight for the same key is reused.
 
     *authorize_run* is called with the derived run id before anything is
     deleted or queued; it raises to refuse a launch over a run the caller may
-    not replace.
+    not replace. *denied* holds the launching viewer's restricted proposals,
+    whose frames do not count when choosing the bands.
     """
     if inst not in INSTRUMENTS:
         return {"ok": False, "error": f"unknown instrument {inst!r}"}
@@ -2445,7 +2462,7 @@ def start_run(
         return {"ok": False, "error": "date must be 6-digit yymmdd"}
     if not (target or "").strip():
         return {"ok": False, "error": "target is required"}
-    options, err = with_observed_bands(inst, date, target, options)
+    options, err = with_observed_bands(inst, date, target, options, denied)
     if err:
         return {"ok": False, "error": err}
     opts = normalize_run_options(options)
