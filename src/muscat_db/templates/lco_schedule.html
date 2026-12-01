@@ -198,7 +198,7 @@
   </div>
   <div class="lco-table-wrap" style="margin-top: 0.75rem;">
     <table class="lco-table th-tips" id="windows-table" data-no-resize style="display: none; width: 100%;">
-      <thead><tr><th><input type="checkbox" id="win-all" checked></th><th>Epoch</th><th>Visibility</th><th>Start (UTC)</th><th>Mid (UTC)</th><th>Mid unc</th><th>End (UTC)</th><th>Transit obs</th><th class="col-rank">Rank <span class="help-tooltip" title="Suggested observing order from 'Rank by info gain' (TTV model source): 1 = observe first. Ranked greedily, so each transit's rank accounts for the information the higher-ranked transits already add.">?</span></th><th class="col-gain">Gain <span class="help-tooltip" title="Information gain (bits) on the TTV parameters from measuring this one transit's mid-time, excluding what only refines the linear ephemeris. Higher is more useful; computed per transit, independent of the others.">?</span></th></tr></thead>
+      <thead><tr><th><input type="checkbox" id="win-all" checked></th><th>Epoch</th><th>Visibility</th><th>Start (UTC)</th><th>Mid (UTC)</th><th>Mid unc</th><th>End (UTC)</th><th>Transit obs <span class="help-tooltip" title="Choose how to cover this transit with the sites that can observe it.">?</span></th><th class="col-rank">Rank <span class="help-tooltip" title="Suggested observing order from 'Rank by info gain' (TTV model source): 1 = observe first. Ranked greedily, so each transit's rank accounts for the information the higher-ranked transits already add.">?</span></th><th class="col-gain">Gain <span class="help-tooltip" title="Information gain (bits) on the TTV parameters from measuring this one transit's mid-time, excluding what only refines the linear ephemeris. Higher is more useful; computed per transit, independent of the others.">?</span></th></tr></thead>
       <tbody id="windows-body"></tbody>
     </table>
   </div>
@@ -399,8 +399,8 @@
     </div>
     <p class="lco-note" id="requests-empty">Tick transits in the windows table to list their requests here.</p>
     <div class="lco-table-wrap">
-      <table class="lco-table" id="requests-table" data-no-resize style="display: none; width: auto;">
-        <thead><tr><th>Transit</th><th>Plan</th><th>Site</th><th>Instrument</th><th>Request name</th><th>Window (UTC)</th><th>Observing duration (hr) <span class="help-tooltip" title="How long the request's REPEAT_EXPOSE block repeats (LCO's repeat_duration). It starts as the longest value the window fits: the window span less the 180 s setup overhead and a visibility margin for each edge bounded by the target's rise or set, sized to the listed site seeing the least for an either-site request. It follows the window until you type a value; a shorter value is allowed, a longer one is refused. Reset returns it to following the window. Distinct from the transit duration above.">?</span></th><th>Status</th><th></th></tr></thead>
+      <table class="th-tips lco-table" id="requests-table" data-no-resize style="display: none; width: auto;">
+        <thead><tr><th>Transit</th><th>Plan <span class="help-tooltip" title="Site arrangement for this request, such as single site, either site or one leg of a relay.">?</span></th><th>Site</th><th>Instrument</th><th>Request name</th><th>Window (UTC)</th><th>Observing duration (hr) <span class="help-tooltip" title="How long the request's REPEAT_EXPOSE block repeats (LCO's repeat_duration). It starts as the longest value the window fits: the window span less the 180 s setup overhead and a visibility margin for each edge bounded by the target's rise or set, sized to the listed site seeing the least for an either-site request. It follows the window until you type a value; a shorter value is allowed, a longer one is refused. Reset returns it to following the window. Distinct from the transit duration above.">?</span></th><th>Status</th><th></th></tr></thead>
         <tbody id="requests-body"></tbody>
       </table>
     </div>
@@ -434,8 +434,8 @@
     </div>
     <div id="test-recommendation" style="display: none; margin-top: 0.6rem;">
       <div class="lco-table-wrap">
-        <table class="lco-table" id="test-rec-table" style="width: auto;">
-          <thead><tr><th>Band</th><th>Target-safe (s)</th><th>Comparison-safe (s)</th><th>Brightest comp</th><th>Usable comps</th></tr></thead>
+        <table class="th-tips lco-table" id="test-rec-table" style="width: auto;">
+          <thead><tr><th>Band</th><th>Target-safe (s) <span class="help-tooltip" title="Maximum exposure estimated from the test frames to keep the target below the safety threshold. ≤ marks an upper limit.">?</span></th><th>Comparison-safe (s) <span class="help-tooltip" title="Exposure limited by both the target and the brightest measured comparison.">?</span></th><th>Brightest comp</th><th>Usable comps <span class="help-tooltip" title="Comparisons bright enough to measure and below the safety threshold at the target-safe exposure, out of all measured comparisons.">?</span></th></tr></thead>
           <tbody id="test-rec-body"></tbody>
         </table>
       </div>

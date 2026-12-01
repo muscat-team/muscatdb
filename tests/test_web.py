@@ -3207,7 +3207,7 @@ def test_target_page_renders_propid_column(mock_db, monkeypatch):
 
     assert r.status_code == 200
     html = r.text
-    assert '<th data-sort-attr="propid">PROPID</th>' in html
+    assert re.search(r'<th data-sort-attr="propid">PROPID\b', html)
     assert 'data-col="propid"' in html
     assert 'data-propid="KEY2026B-001"' in html
     assert '<td class="mono">KEY2026B-001</td>' in html

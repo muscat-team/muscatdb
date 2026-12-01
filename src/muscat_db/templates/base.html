@@ -671,8 +671,9 @@
           tip = document.createElement('div');
           tip.id = 'th-tip';
           tip.setAttribute('role', 'tooltip');
-          document.body.appendChild(tip);
         }
+        const host = icon.closest('dialog') || document.body;
+        if (tip.parentNode !== host) host.appendChild(tip);
         tip.textContent = icon.getAttribute('data-tip') || icon.getAttribute('title') || '';
         tip.style.display = '';
         var r = icon.getBoundingClientRect(), t = tip.getBoundingClientRect();

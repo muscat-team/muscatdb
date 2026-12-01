@@ -49,6 +49,19 @@ def test_loading_a_target_shows_its_planet_and_completed_fits(page):
     expect(page.locator("#action-section")).to_be_visible()
 
 
+def test_csv_epoch_help_is_visible_inside_the_import_dialog(page):
+    _load_toi1000(page)
+    page.locator("#transit-csv-input").set_input_files({
+        "name": "transits.csv", "mimeType": "text/csv",
+        "buffer": b"planet,epoch,tc_bjd_tdb,uncertainty\nb,0,2461314.86,0.001\n",
+    })
+    dialog = page.locator("#transit-csv-dialog")
+    icon = dialog.get_by_role("columnheader", name="New epoch Help").locator(".help-tooltip")
+    icon.focus()
+    expect(dialog.locator("#th-tip")).to_be_visible()
+    expect(dialog.locator("#th-tip")).to_contain_text("selected planetary ephemeris")
+
+
 def test_transit_centers_on_the_ephemeris_fit_with_zero_o_minus_c(page):
     _load_toi1000(page)
     for epoch in EPOCHS:

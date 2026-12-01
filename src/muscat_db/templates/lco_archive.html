@@ -405,9 +405,9 @@
         '</div></summary>' +
         '<div class="lco-dataset-body">' +
         '<div class="lco-table-wrap">' +
-        '<table class="lco-table"><thead><tr>' +
+        '<table class="th-tips lco-table"><thead><tr>' +
         '<th><input type="checkbox" class="frame-group-all" data-group="' + esc(g.id) + '"></th>' +
-        '<th>Filename</th><th>Site</th><th>Tel</th><th>Instr</th><th>Filter</th><th>RLvl</th><th>Date-Obs</th><th>Status</th>' +
+        '<th>Filename</th><th>Site</th><th>Tel</th><th>Instr</th><th>Filter</th><th>RLvl <span class="help-tooltip" title="LCO reduction level of the archived frame, for example 91 for a BANZAI-reduced science image.">?</span></th><th>Date-Obs</th><th>Status <span class="help-tooltip" title="Local download state of this frame. A frame already saved locally is marked done.">?</span></th>' +
         '</tr></thead><tbody>' +
         g.rows.map(function (row) { return frameRowHtml(row.frame, row.index, selectedSet); }).join('') +
         '</tbody></table></div></div>';

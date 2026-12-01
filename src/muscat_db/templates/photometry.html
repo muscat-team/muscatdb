@@ -296,8 +296,17 @@
       <summary><h2>Noise budget</h2></summary>
       <p class="hint">Per-point noise in ppt from the saved reduction. Achieved scatter uses successive flux differences; the ratio compares it with expected total noise. These are engine diagnostics, not a transit-fit uncertainty estimate.</p>
       <div style="overflow-x:auto;">
-        <table id="noise-budget" style="width:auto;">
-          <thead><tr><th>Band</th>{% for key, label in noise_columns %}<th>{{ label }}</th>{% endfor %}</tr></thead>
+        {% set noise_help = {
+            "photon_ppt": "Shot noise from photons detected from the target.",
+            "sky_ppt": "Noise contributed by the sky background in the target aperture.",
+            "read_ppt": "Detector read noise contributed by pixels in the target aperture.",
+            "comparison_ppt": "Noise contributed by the comparison-star ensemble.",
+            "expected_ppt": "Predicted total per-point scatter of the differential flux, in ppt.",
+            "achieved_ptp_ppt": "Measured per-point scatter from successive differential flux measurements, in ppt.",
+            "ratio": "Achieved point-to-point scatter divided by expected total noise. One means the two agree."
+        } %}
+        <table class="th-tips" id="noise-budget" style="width:auto;">
+          <thead><tr><th>Band</th>{% for key, label in noise_columns %}<th>{{ label }} <span class="help-tooltip" title="{{ noise_help[key] }}">?</span></th>{% endfor %}</tr></thead>
           <tbody>{% for band, budget in outputs.noise_budget.items() %}
             <tr><th>{{ band }}</th>{% for key, label in noise_columns %}<td>{{ '%.3f'|format(budget[key]) if budget.get(key) is not none else '—' }}</td>{% endfor %}</tr>
           {% endfor %}</tbody>
@@ -2347,7 +2356,7 @@
   }
   function rediffReport(d) {
     var html = d.applied ? '<p style="font-weight:600;color:var(--green);margin:0 0 0.4rem;">Applied into ' + escH(d.summary_png || 'summary figure') + '.</p>' : '';
-    html += '<table class="mono" style="border-collapse:collapse;margin:0 0 0.5rem;"><tr><th>band</th><th>set</th><th>comparisons</th><th>aperture</th><th>std (ppt)</th><th>p2p (ppt)</th></tr>';
+    html += '<table class="th-tips mono" style="border-collapse:collapse;margin:0 0 0.5rem;"><tr><th>band</th><th>set <span class="help-tooltip" title="Comparison-star selection and weighting used to form the reference flux.">?</span></th><th>comparisons <span class="help-tooltip" title="Star IDs included in the comparison ensemble.">?</span></th><th>aperture <span class="help-tooltip" title="Radius used to sum the stellar flux for this reduction.">?</span></th><th>std (ppt) <span class="help-tooltip" title="Standard deviation of the differential light curve, in parts per thousand.">?</span></th><th>p2p (ppt) <span class="help-tooltip" title="Point-to-point scatter measured from successive flux differences, in parts per thousand.">?</span></th></tr>';
     Object.keys(d.bands || {}).forEach(function (band) {
       ['default', 'default_equal', 'custom'].forEach(function (kind) {
         var p = d.bands[band][kind];

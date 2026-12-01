@@ -169,6 +169,7 @@ def test_failed_rename_keeps_the_original_name_and_can_be_retried(page):
 
 
 def test_targets_headers_explain_each_column_without_sorting(page):
+    page.add_init_script("localStorage.setItem('colw:targets-table:2', '110')")
     page.goto("/targets")
     headers = page.locator("#targets-table thead tr:first-child th")
     assert headers.count() == headers.locator(".help-tooltip").count() == 6

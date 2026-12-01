@@ -196,3 +196,5 @@ def test_ttv_and_archive_sections_render_their_job_types(page, live_server):
     page.goto('/jobs')
     expect(page.locator('table[data-job-type="ttv_fit"] tr.job-row')).to_have_count(1)
     expect(page.locator('table[data-job-type="lco_archive_download"] tr.job-row')).to_have_count(1)
+    page.locator('#lco-archive-jobs-section th .help-tooltip[data-tip^="Frame download progress"]').first.hover()
+    expect(page.locator("#th-tip")).to_contain_text("Frame download progress")

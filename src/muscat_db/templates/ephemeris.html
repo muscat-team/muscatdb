@@ -53,16 +53,16 @@
       </label>
     </div>
     <div class="csv-wrap" style="border: 1px solid var(--border); border-radius: 8px;">
-      <table id="datasets-table" style="margin: 0;">
+      <table class="th-tips" id="datasets-table" style="margin: 0;">
         <thead>
           <tr style="background: var(--surface2);">
-            <th style="width: 90px; text-align: center;">Use in Fit</th>
+            <th style="width: 90px; text-align: center;">Use in Fit <span class="help-tooltip" title="Include this transit-center measurement in the ephemeris fit.">?</span></th>
             <th style="width: 90px;">Instrument</th>
             <th id="datasets-target-header" style="width: 150px;">Target</th>
             <th style="width: 90px;">Date</th>
             <th style="width: 220px;">Run Name</th>
             <th style="width: 120px; text-align: center;">Planet</th>
-            <th style="width: 1%; text-align: center; white-space: nowrap;" title="E = round((Tc − T0) / period); E=0 is the chosen planetary reference epoch">Epoch</th>
+            <th style="width: 1%; text-align: center; white-space: nowrap;">Epoch <span class="help-tooltip" title="Orbit number relative to the reference transit, computed by rounding (Tc − T0) / period.">?</span></th>
             <th>Transit Centers (BJD)</th>
           </tr>
         </thead>
@@ -94,8 +94,8 @@
         <span>Applied to every imported transit center.</span>
       </div>
       <div class="csv-wrap csv-import-preview-wrap">
-        <table class="csv-import-preview">
-          <thead><tr><th>Line</th><th>Planet</th><th>CSV epoch</th><th>New epoch</th><th>Tc (BJD)</th><th>Unc. (d)</th><th>Note</th></tr></thead>
+        <table class="th-tips csv-import-preview">
+          <thead><tr><th>Line <span class="help-tooltip" title="Line number in the uploaded CSV.">?</span></th><th>Planet</th><th>CSV epoch <span class="help-tooltip" title="Orbit number supplied in the uploaded CSV.">?</span></th><th>New epoch <span class="help-tooltip" title="Orbit number assigned using the selected planetary ephemeris.">?</span></th><th>Tc (BJD)</th><th>Unc. (d) <span class="help-tooltip" title="Uncertainty of the measured transit center, in days.">?</span></th><th>Note</th></tr></thead>
           <tbody id="transit-csv-preview-body"></tbody>
         </table>
       </div>

@@ -2094,6 +2094,7 @@ body.chat-popout #minimize-chat {
 /* Header help icons in a table.th-tips (inside a scrolling wrapper, which
    clips the ::after bubble) use one viewport-positioned bubble, #th-tip,
    placed by base.html, with the same look. */
+table.th-tips.resizable-init thead th:has(.help-tooltip) { white-space: normal; }
 table.th-tips th .help-tooltip::after { display: none; }
 #th-tip {
     position: fixed; z-index: 1000; max-width: 280px; pointer-events: none;
