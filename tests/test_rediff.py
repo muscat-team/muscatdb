@@ -406,3 +406,19 @@ def test_transit_fit_records_each_copied_selection_across_restore(run_dir, tmp_p
     assert restored[GP_CSV] == restored[RP_CSV] == applied[RP_CSV]
     assert fit._read_run_meta(tmp_path / "custom")["input_selections"] == applied
     assert (tmp_path / "custom" / GP_CSV).read_bytes() != (tmp_path / "restored" / GP_CSV).read_bytes()
+
+
+@pytest.mark.parametrize("bands", [["rp", "gp"], ["gp"]])
+def test_selection_for_successful_band_in_requested_band_set(tmp_path, bands):
+    import numpy as np
+
+    prefix = "T_sinistro_lsc_tel05"
+    csv = tmp_path / f"{prefix}_gp_250512_full.csv"
+    csv.touch()
+    fields = dict(__bands__=bands, gp__aper_unit="pix", gp__aperture=0,
+                  gp__weights=[[0., 1.]], gp__target_index=0, gp__star_ids=[0, 7], gp__aper_radii=[4.])
+    for observation in (prefix, "T_sinistro_lsc_tel06"):
+        np.savez(tmp_path / f"{observation}_gp_rp_250512_full_flux_datacube.npz", **fields)
+    assert rd.input_selection(csv, "sinistro")["comparisons"] == [7]
+    np.savez(tmp_path / f"{prefix}_gp_rp_ip_250512_full_flux_datacube.npz", **fields)
+    assert rd.input_selection(csv, "sinistro") is None

@@ -34,7 +34,7 @@ from zipfile import BadZipFile
 import numpy as np
 
 from muscat_db import postprocess as pp
-from muscat_db.photometry import _REDIFF_MODULE, _prose_prefix
+from muscat_db.photometry import MULTISITE_SITES, _REDIFF_MODULE, _prose_prefix
 
 logger = logging.getLogger("muscat_db.rediff")
 
@@ -145,20 +145,31 @@ def input_selection(csv: Path, inst: str) -> dict | None:
     target, separator, _ = stem.partition(f"_{inst}_")
     if not separator:
         return None
+    # Site and telescope are part of the observation, even if several products
+    # share a legacy night directory. Everything after them is the band name.
+    prefix = re.escape(target + "_" + inst)
+    if inst in MULTISITE_SITES:
+        sites = "|".join(map(re.escape, MULTISITE_SITES[inst]))
+        prefix += rf"(?:_(?:{sites}))?(?:_tel[0-9]+)?"
+    product = re.compile(rf"(?P<observation>{prefix})(?:_(?P<bands>.+))?")
+    curve = product.fullmatch(stem)
+    if not curve or not (band := curve["bands"]):
+        return None
+    suffix = f"_{date}_flux_datacube.npz"
     matches = []
     try:
-        for path in csv.parent.glob(f"*_{date}_flux_datacube.npz"):
-            if not path.name.startswith(target + separator):
+        for path in csv.parent.glob("*" + suffix):
+            cube_name = product.fullmatch(path.name.removesuffix(suffix))
+            if not cube_name or cube_name["observation"] != curve["observation"]:
                 continue
+            requested = cube_name["bands"]
+            if requested and f"_{band}_" not in f"_{requested}_":
+                continue
+            # The filename has the requested bands. The cube has successful
+            # bands in processing order, which can differ after WCS selection.
             with np.load(path, allow_pickle=False) as cube:
-                bands = cube["__bands__"].tolist()
-                for band in bands:
-                    if not stem.endswith("_" + band):
-                        continue
-                    prefix = stem.removesuffix("_" + band)
-                    if path.name in (f"{prefix}_{date}_flux_datacube.npz",
-                                     f"{prefix}_{'_'.join(bands)}_{date}_flux_datacube.npz"):
-                        matches.append(_band_selection(csv, band, cube))
+                if band in cube["__bands__"].tolist():
+                    matches.append(_band_selection(csv, band, cube))
     except (OSError, BadZipFile, ValueError, TypeError, KeyError, IndexError):
         return None
     return matches[0] if len(matches) == 1 else None
