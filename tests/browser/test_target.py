@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import csv
+import re
+import shutil
 
 from playwright.sync_api import expect
 import pytest
@@ -135,6 +137,88 @@ def test_exofop_obslog_names_the_planet_of_each_row(page):
     assert headers[0] == "Planet"
     first_cells = page.locator("#exofop-obslog-tbody tr td:first-child").all_inner_texts()
     assert first_cells == ["TOI 1000.01", "TIC 50365310.02"]
+
+
+def _row_texts(page, table: str) -> list[dict]:
+    # Header labels without their help mark ("N?" -> "N").
+    headers = [re.sub(r"\s*\?$", "", h) for h in page.locator(f"#{table} thead th").all_inner_texts()]
+    return [dict(zip(headers, row.locator("td").all_inner_texts()))
+            for row in page.locator(f"#{table} tbody tr").all()]
+
+
+@pytest.fixture
+def science_run(live_server):
+    """A 120-frame sinistro run of TOI-1000 on 261003, next to the seeded
+    60-frame muscat3 run, which then reads as a test sequence. Removed after
+    the test, since the tree is shared by the whole module."""
+    run = live_server.root / "prose" / "sinistro" / "261003" / "_runs" / "TOI-1000" / "s1"
+    run.mkdir(parents=True)
+    rows = "".join(f"{2461316.60 + i * 0.001:.5f},{1.0 + 0.001 * (-1) ** i:.5f},0.001\n" for i in range(120))
+    (run / "TOI-1000_sinistro_ip_261003.csv").write_text("BJD_TDB,Flux,Flux_err\n" + rows)
+    (run / "TOI-1000_sinistro_ip_261003_ref.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+    (run / "_webrun_meta.json").write_text('{"run_id": "s1", "run_name": "s1"}')
+    yield run
+    shutil.rmtree(run.parent)
+
+
+def test_precision_fold_sits_collapsed_at_the_bottom_of_the_observations_card(page):
+    page.goto(URL)
+    fold = page.locator("#datasets-details > div > details#precision-details")
+    expect(fold).to_have_count(1)
+    assert fold.evaluate("e => !e.open && !e.nextElementSibling")
+    expect(page.locator("#precision-settings-table")).to_have_count(0)  # loads only when opened
+
+
+def test_precision_section_ranks_science_settings_and_lists_tests_per_night(page, science_run):
+    text = _open_section(page, "precision-details")
+    assert "2 test sequence light curves (under 100 frames" in text  # muscat3 g and r, 60 frames each
+    settings = page.locator("#precision-settings-table tbody tr")
+    expect(settings).to_have_count(1)
+    (only,) = _row_texts(page, "precision-settings-table")
+    assert (only["Instrument"], only["Mode"], only["Band"]) == ("sinistro", "fast", "i")
+    assert only["Exp (s)"] == "30" and only["N"] == "1"
+    assert only["Duty"] == "0.35"  # 30 s exposures at the light curve's 86.4 s cadence
+    assert "precision-single" in (settings.first.get_attribute("class") or "")
+    assert only["Defocus (mm)"] == "0"  # the seeded sinistro frames are in focus
+
+    rows_fold = page.locator("#precision-rows-details")
+    assert not rows_fold.evaluate("e => e.open")
+    rows_fold.locator("> summary").click()
+    expect(page.locator("#precision-rows-table tbody tr")).to_have_count(3)
+    rows = {(r["Instrument"], r["Band"]): r for r in _row_texts(page, "precision-rows-table")}
+    assert rows[("sinistro", "i")]["Type"] == "science" and rows[("sinistro", "i")]["N"] == "120"
+    test_row = rows[("muscat3", "g")]
+    assert test_row["Type"] == "test" and test_row["Exp (s)"] == "varies" and test_row["Duty"] == "—"
+
+
+def test_precision_rows_sort_and_link_each_night_to_its_run(page, science_run):
+    _open_section(page, "precision-details")
+    page.locator("#precision-rows-details > summary").click()
+    nights = page.locator("#precision-rows-table tbody tr")
+    expect(nights).to_have_count(3)
+    type_cells = "#precision-rows-table tbody tr td:nth-child(5)"
+    points = page.locator("#precision-rows-table th").filter(has_text=re.compile(r"^N$"))
+    # Click the label, not the centre, where the help mark (which does not sort) may sit.
+    points.click(position={"x": 4, "y": 4})
+    assert page.locator(type_cells).all_inner_texts() == ["test", "test", "science"]
+    points.click(position={"x": 4, "y": 4})
+    assert page.locator(type_cells).all_inner_texts() == ["science", "test", "test"]
+
+    nights.first.locator("a").click()
+    page.wait_for_url("**/photometry?**")
+    from urllib.parse import parse_qs, urlsplit
+    query = parse_qs(urlsplit(page.url).query)
+    assert query["inst"] == ["sinistro"] and query["date"] == ["261003"] and query["run"] == ["s1"]
+
+
+def test_precision_folds_are_named_and_run_column_explains_the_adopted_run(page, science_run):
+    _open_section(page, "precision-details")
+    expect(page.locator("#precision-summary")).to_contain_text("Photometric Precision Summary (")
+    rows_fold = page.locator("#precision-rows-details > summary")
+    expect(rows_fold).to_contain_text("Photometric Precision per Night (3 light curves)")
+    rows_fold.click()
+    header = page.get_by_role("columnheader", name="Run", exact=True)
+    expect(header).to_have_attribute("title", re.compile("Only the most recent full run"))
 
 
 def test_photometry_link_opens_the_selected_night(page):
