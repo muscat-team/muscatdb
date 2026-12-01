@@ -4,6 +4,15 @@ repo_url: https://github.com/muscat-team/muscatdb
 repo_name: muscat-team/muscatdb
 theme:
   name: material
+  palette:
+    - scheme: default
+      toggle:
+        icon: material/weather-night
+        name: Switch to dark mode
+    - scheme: slate
+      toggle:
+        icon: material/weather-sunny
+        name: Switch to light mode
 nav:
   - Home: index.md
   - Using muscat-db:

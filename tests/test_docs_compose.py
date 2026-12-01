@@ -60,6 +60,16 @@ def test_mkdocs_plus_snapshot_compose(tmp_path, mock_target_coord_resolution):
     assert "snapshot-banner" not in docs_index
     assert "Pipeline Guide" not in docs_index
 
+    # The docs are English only (#504), and every page has the light/dark switch.
+    assert not (site / "ja").exists()
+    for source in (REPO_ROOT / "docs").rglob("*.md"):
+        relative = source.relative_to(REPO_ROOT / "docs").with_suffix("")
+        if relative.name == "index":
+            relative = relative.parent
+        html = (site / relative / "index.html").read_text(encoding="utf-8")
+        assert 'lang="en"' in html
+        assert 'data-md-component="palette"' in html
+
     build_site(
         site / "home",
         db_path=str(db),

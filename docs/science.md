@@ -25,7 +25,7 @@ A comprehensive scientific platform for managing and analyzing multi-band astron
 | Algorithm/Model | Purpose | Details & Methodology |
 |---|---|---|
 | **Photometry Reduction (prose2)** | Transforms raw FITS frames into calibrated lightcurves. | - **Band Grouping**: Sorting frames by filter (gp, rp, ip, zs, narrowbands).<br>- **Reference Frame Selection**: Positional or quality-based selection of a high-quality reference frame for alignment (e.g., sharpest FWHM, low airmass).<br>- **Source Detection**: Identifying point sources on reference frames (e.g., using Gaussian PSF fitting).<br>- **Target Identification**: WCS matching against MAST/SIMBAD coordinates.<br>- **Gaia-based Aperture Sizing**: Dynamic adjustment of aperture and annulus radii to avoid contaminating sources based on Gaia DR3.<br>- **Parallel Reduction**: Efficient processing of frames (trimming, Gaussian modeling, Twirl alignment, centroid tuning, flux extraction).<br>- **Differential Photometry (Broeg et al. 2005)**: Iterative, optimal selection and weighting of comparison stars using robust scale estimators (MAD) to minimize lightcurve scatter.<br>- **BJD Time Correction**: Conversion from JD-UTC to BJD-TDB using `astropy.time` or `barycorrpy` for high-precision timing. |
-| **Transit Fitting (timer)** | Infers exoplanet and host star parameters from transit lightcurves. | - **Bayesian Inference**: Utilizes `PyMC` with the NUTS (No-U-Turn Sampler) algorithm for efficient MCMC sampling.<br>- **Transit Models**: Supports `batman` or `starry` for flexible transit lightcurve modeling.<br>- **Limb Darkening**: Employs quadratic or non-linear limb darkening laws, with coefficients either fixed or sampled with priors.<br>- **Systematics Models**: Linear regression or Gaussian Processes (GP) to model instrumental or atmospheric systematics.<br>- **Pre-optimization**: L-BFGS algorithm for Maximum A Posteriori (MAP) estimation to initialize MCMC chains.<br>- **Parameter Priors**: Incorporates stellar parameters (Teff, logg, metallicity) and planetary priors (period, T0, duration, impact parameter) from catalogs or user input. |
+| **Transit Fitting (timer)** | Infers exoplanet and host star parameters from transit lightcurves. | - **Bayesian Inference**: Utilizes `PyMC` with the NUTS (No-U-Turn Sampler) algorithm for efficient MCMC sampling.<br>- **Transit Models**: Uses `exoplanet.LimbDarkLightCurve` to compute the transit light curve for each band, accounting for exposure time.<br>- **Limb Darkening**: The two quadratic limb-darkening coefficients for each band can be fixed or sampled.<br>- **Systematics Models**: Linear regression or Gaussian Processes (GP) to model instrumental or atmospheric systematics.<br>- **Pre-optimization**: L-BFGS algorithm for Maximum A Posteriori (MAP) estimation to initialize MCMC chains.<br>- **Parameter Priors**: Incorporates stellar parameters (Teff, logg, metallicity) and planetary priors (period, T0, duration, impact parameter) from catalogs or user input. |
 | **TTV Fitting (harmonic)** | Analyzes transit timing variations for perturbing bodies. | - **Multi-harmonic Model**: Implements the Lithwick, Xie & Wu (2012) near-resonant TTV model.<br>- **MCMC Sampling**: Employs `emcee` (ensemble MCMC sampler) for posterior sampling.<br>- **Configuration**: Uses `config.ini` to define TTV amplitudes, super-periods, phase references, and options for non-transiting outer planets or phase offsets.<br>- **Input Assembly**: Transit centers (`Tc`, `tc_unc`, epoch) derived from O-C analysis are used as input. |
 | **FOV Optimization (fov.py)** | Identifies optimal telescope pointing for photometry. | - **Grid-Search**: Systematically varies pointing offsets (east, north) and position angles (PA) to maximize comparison star coverage.<br>- **Star Scoring Heuristics**: Ranks potential comparison stars based on magnitude offset, color similarity, and blending from Gaia DR3.<br>- **Observability Check**: Validates target visibility based on site latitude limits and altitude constraints. |
 | **Exposure Time Calculation (exposure.py)** | Determines optimal exposure settings for desired S/N. | - **Empirical Coefficients**: Relies on instrument-specific, band-dependent, and focus-dependent calibration coefficients.<br>- **S/N Estimation**: Calculates expected S/N for a given exposure time or vice-versa.<br>- **Saturation Check**: Flags exposures risking detector saturation based on CCD full-well limits. |
@@ -64,9 +64,34 @@ its existing fallback; the launch log does not repeat the failed lookup or claim
 that a late coordinate result was passed to prose. Enter explicit coordinates
 when a reduction must proceed without external name resolution.
 
+## Target identification
+
+prose2 3.10.0 checks the reference frame's WCS against Gaia before matching the
+target, and tries to solve the frame against Gaia when that check fails. These
+rules apply when neither a **Target ID** nor a position from another band selects
+the source.
+
+- If no detected source lies within 5 arcsec of the target coordinate, but a
+  trusted WCS places that coordinate on the detector, prose2 adds a source there
+  and reduces it. The run can therefore succeed without a detected target.
+- A WCS is trusted when it passes the Gaia check. A solved BANZAI header
+  (`WCSERR=0`) also qualifies for adding the target when Gaia cannot check it,
+  for example during a Gaia outage. A WCS offset would then go unnoticed.
+- The web interface does not flag such a run. Check the reference image, or look
+  for `added_at_trusted_wcs` in `band_outcomes.json` in the run's results
+  directory. The log reports `undetected target added at trusted WCS pixel`.
+- Without a trusted on-detector position, prose2 can use the target position
+  found in another band. If the target is still not located, the band fails.
+
+**Target ID** (`--tID`) is the source number on the numbered reference chart.
+With quality-based reference selection, some numbers can be missing from the
+chart, and the value that adds the target at the target coordinate is the number
+of sources detected in the anchor frame, not the number kept. Check a saved
+Target ID against the new chart before reusing it.
+
 ## Photometry precision controls
 
-The photometry page's **Precision** section exposes prose2 v3.8.0's optional
+The photometry page's **Precision** section exposes prose2's optional
 comparison-star processing. Defaults retain the greedy ensemble, selection by
 target scatter, and no per-star clipping. The controls persist per dataset and
 **Use default settings** resets them.
@@ -85,7 +110,7 @@ target scatter, and no per-star clipping. The controls persist per dataset and
   in a separate `*_flux_datacube.npz` download after a full run. It can be large;
   reprocessing those arrays belongs to prose2, not this page.
 
-Completed v3.8.0 runs also log the expected noise per band and save it in the main
+Completed runs from prose2 3.8.0 onward also log the expected noise per band and save it in the main
 NPZ archive. The page displays the photon, sky, read, comparison, and expected-total
 terms alongside the achieved point-to-point scatter, in ppt, and their
 dimensionless ratio. Missing or non-finite terms display as unavailable; older

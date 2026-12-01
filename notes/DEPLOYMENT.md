@@ -395,7 +395,9 @@ match on the page, not the path.
    */5 * * * * TUNNEL_PUBLIC_URL=https://<hostname>/ bash $MUSCATDB_ROOT/deploy/cloudflared/tunnel-check.sh >> $MUSCATDB_ROOT/logs/tunnel-check.log 2>&1
    ```
    It alerts Slack on a change of state only (down, a different problem,
-   recovered).
+   recovered). A failed public request includes curl's exit code and error
+   text in Slack and the cron log. An unexpected HTTP response includes the
+   status and any redirect destination. The local readiness check runs separately.
 8. **Verify, team only**, before any collaborator email goes on the allowlist:
    - an unknown email (on the policy, mapped to no user) gets the "no MuSCAT-DB
      account" page; a mapped non-admin sees what `access explain <user>` says.
@@ -941,8 +943,9 @@ SQLite's backup API and runs an isolated staging `scan-yesterday` against
 staging's own `MUSCAT_OBSLOG_DIR`. A failed catalog download does not stop that
 chain: `nightly.sh run` posts it as a warning and still exits 0. The README's
 [Cron section](../README.md#cron-daily) gives the generic, host-agnostic form
-for anyone else deploying this repo; the literal nightly entries installed on
-this host, staging refresh included, are (`crontab -l`, 2026-10-25):
+for anyone else deploying this repo; the literal nightly and weekly entries
+installed on this host, staging refresh included, are (`crontab -l`,
+2026-11-25):
 
 ```
 MUSCAT_OBSLOG_DIR=/ut2/muscat/obslog
@@ -950,9 +953,20 @@ MUSCATDB_ROOT=/ut2/jerome/deploy/main/app
 MUSCAT_TEST_ROOT=/ut2/jerome/deploy/test/app
 MUSCAT_TEST_DB=/ut2/jerome/deploy/test/muscat_test.db
 MUSCAT_TEST_OBSLOG_DIR=/ut2/jerome/deploy/test/obslog
-30 17 * * * cd $MUSCATDB_ROOT && UV_BIN=/ut2/jerome/.local/bin/uv bash deploy/nightly.sh run && /usr/bin/python3 -c "import sqlite3; s=sqlite3.connect('file:/ut2/jerome/github/research/project/muscat-db/muscat.db?mode=ro',uri=True); d=sqlite3.connect('$MUSCAT_TEST_DB'); s.backup(d); d.close(); s.close()" >> $MUSCAT_TEST_ROOT/logs/staging-refresh.log 2>&1 && cd $MUSCAT_TEST_ROOT && MUSCAT_OBSLOG_DIR=$MUSCAT_TEST_OBSLOG_DIR /ut2/jerome/.local/bin/uv run muscat-db scan-yesterday >> $MUSCAT_TEST_ROOT/logs/scan.log 2>&1
+30 17 * * * cd $MUSCATDB_ROOT && { /ut2/jerome/.local/bin/uv run muscat-db lco-sync KEY2026B-001 --user jerome --no-ingest >> logs/lco-sync.log 2>&1; UV_BIN=/ut2/jerome/.local/bin/uv bash deploy/nightly.sh run && /usr/bin/python3 -c "import sqlite3; s=sqlite3.connect('file:/ut2/jerome/github/research/project/muscat-db/muscat.db?mode=ro',uri=True); d=sqlite3.connect('$MUSCAT_TEST_DB'); s.backup(d); d.close(); s.close()" >> $MUSCAT_TEST_ROOT/logs/staging-refresh.log 2>&1 && cd $MUSCAT_TEST_ROOT && MUSCAT_OBSLOG_DIR=$MUSCAT_TEST_OBSLOG_DIR /ut2/jerome/.local/bin/uv run muscat-db scan-yesterday >> $MUSCAT_TEST_ROOT/logs/scan.log 2>&1; }
 30 21 * * * cd $MUSCATDB_ROOT && UV_BIN=/ut2/jerome/.local/bin/uv MAX_BUILD_AGE_HOURS=24 bash deploy/nightly.sh check
+0 3 * * 0 cd $MUSCATDB_ROOT && nice -n 19 ionice -c3 /ut2/jerome/.local/bin/uv run muscat-db sweep --build-db >> $MUSCATDB_ROOT/logs/sweep.log 2>&1
+0 6 * * 0 cd $MUSCATDB_ROOT && nice -n 19 ionice -c3 /ut2/jerome/.local/bin/uv run muscat-db audit >> $MUSCATDB_ROOT/logs/audit.log 2>&1
 ```
+
+The two weekly entries (Sunday 03:00 `sweep --build-db`, 06:00 `audit`) are the
+README's [Cron (weekly)](../README.md#cron-weekly-backfill-sweep-and-ingestion-audit) jobs from #196/#200. They
+were documented there in October but only installed on this host on
+2026-11-24, after #500 found MuSCAT2 and Sinistro nights left partially
+ingested by the nightly scan. Before that date neither had ever run here. The
+17:30 entry also gained the `lco-sync` prefix (README "LCO proposal sync") since the
+2026-10-25 snapshot. The `*/5` pull-deploy and tunnel-check entries are
+recorded in their own sections and are not repeated here.
 
 `cronjob.txt` itself is not tracked (it was a root-level file that only ever
 made sense as this host's literal crontab, never as example config); this
@@ -1069,11 +1083,13 @@ interpreter, import location, and `pip check`. It refuses to overwrite an existi
 environment. A failed provision leaves an unapproved environment for diagnosis;
 do not select it for production. An existing environment must pass `verify` before use.
 
+Use the full prose2 release version for each new Miniconda environment (`prose-prod-<major>.<minor>.<patch>`). The full upstream commit remains the installation pin.
+
 The current pins are:
 
 | Engine | Repository | Commit | Candidate environment |
 |---|---|---|---|
-| prose2 | `jpdeleon/prose2` | `8598ad47c2eb96bc10594fcdd882209d9dc3087d` (v3.9.0) | `prose-prod-8598ad47` |
+| prose2 | `jpdeleon/prose2` | `d1ee10bc58de2d14d0812c350d9ee421f8565b9c` (v3.10.0) | `prose-prod-3.10.0` |
 | timer | `john-livingston/timer` | `b8428258c9b62266532173af4abd7fbafee6dcef` | `timer-prod-b8428258` |
 | harmonic | `john-livingston/harmonic` | `a32fb8e32ca776e0e6e7dc92ad4232cef1f12194` | `harmonic-prod-a32fb8e3` |
 
@@ -1162,6 +1178,33 @@ the candidate's scientific settings, then update the packaged YAML and both
 recorded SHA-256 values (`muscat_db/prose_config.py` and `engines.toml`) together.
 Never regenerate the production snapshot automatically at launch or by following
 live symlinks.
+
+### Prose2 3.10.0 candidate (2026-11-26)
+
+The candidate environment `prose-prod-3.10.0` was provisioned and verified on
+ut2 from the owner tag and commit listed above. It loaded the frozen configuration
+read-only with 102 telescope aliases and passed `pip check`. Compared with the
+3.9.0 record, the explicit conda packages are identical and the pip freeze
+differs only in the prose commit. Keep `prose-prod-8598ad47` for rollback.
+The frozen telescope configuration carries forward the 3.9.0 definitions with
+updated release provenance. Its SHA-256 is
+`8d37fd24fcf8ef4aa98d524ffe83029a2c77a35b3f155f428ecb121957aded6d`.
+
+Before activation:
+
+- Run `deploy/engines.py verify prose` on ut3–ut7; only ut2 is recorded above.
+- Run `tests/test_pinned_engines_slow.py` and compare known datasets with 3.9.0,
+  including a sparse MuSCAT2 field and a muscat4 night. No real-data comparison
+  is recorded for this candidate.
+
+Behaviour changes to announce, described under
+[target identification](../docs/science.md#target-identification):
+
+- An undetected target can be added at a trusted WCS position, and the web
+  interface does not flag the run.
+- Under `--ref_select quality`, the `--tID` value that adds the target is the
+  anchor frame's detection count. Saved values can be rejected or select a
+  detected star.
 
 ### Prose2 3.9.0 candidate (2026-11-20)
 

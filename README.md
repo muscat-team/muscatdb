@@ -16,6 +16,10 @@ and NExScI catalogs. Supported workflow pages expose a unique, shareable view st
 allowing configurations, selections, and results to be reviewed transparently,
 reproduced consistently, and communicated easily among collaborators.
 
+On `/projects`, drag a card by its upper-right grip to save its position in this browser.
+Open a project and enter a target name to include it before observations arrive.
+Planned names such as TOI4406 become linked targets when matching observations are visible.
+
 ## Pipeline engines
 
 muscat-db orchestrates three external packages. Development uses editable
@@ -24,17 +28,16 @@ commits installed in separate environments, selected by `deploy/engines.toml`
 and `deploy/workers.toml`. muscat-db stores their inputs, launches them as
 background jobs, and renders their outputs; the science lives in the packages.
 
-The photometry pin is prose2 3.8.0. It measures each source's peak inside its
-photometric aperture, screens comparison stars for saturation in every frame,
-identifies the target in Gaia at the observing epoch, discards a frame that
-raises instead of aborting the run, caps comparison-star imputation, and fails
-a band whose target it cannot locate rather than reducing the brightest source
-instead (pass `--tID` to choose it). A run that loses some bands exits with
-code 3 and is shown as an error. Its new comparison-ensemble options
-(`--comp_ensemble`, `--comp_criterion`, `--clip_star_sigma`) are off by default
-and not yet exposed in the web interface. It retains the 3.5.x native-unit saturation
-limits, per-band shared-reference screening, and the 3.5.1 exposure-midpoint,
-measurement-uncertainty, and invalid-target corrections.
+The photometry pin is prose2 3.10.0, installed in `prose-prod-3.10.0`.
+This release reports per-band outcomes and can add an undetected target at
+its position from a trusted WCS. It also improves Gaia querying and frame
+alignment for sparse fields. Photometry retains per-frame saturation screening,
+exposure-midpoint timestamps, and comparison-star selection controls in the
+**Precision** section. A band whose target cannot be located, either as a
+detected source or at a trusted on-detector position, fails and produces a
+numbered reference chart for selecting the target with `--tID`. See
+[target identification](docs/science.md#target-identification) before relying
+on a target that was not detected.
 Existing reductions and transit fits keep their original results; rerun them
 under a new run name to obtain the corrections while preserving the comparison.
 CSV/NPZ formats and existing command options remain compatible. The new
@@ -56,6 +59,10 @@ the predictions to the requested end date. Successful model, ΔBIC, and ranking
 results are cached for five minutes; failed evaluations can be retried immediately.
 Invalid ranking uncertainties leave the transit windows available with a ranking
 error instead of failing the scheduling request.
+
+On the ephemeris page, reloading the same tab preserves timing selections made
+while a view save is pending. Opening a shared view link restores the snapshot
+identified by that link.
 
 The schedule page can also take mid-transit times from outside muscat-db: choose
 **Uploaded mid-times** as the ephemeris source and paste or load a list (full
@@ -245,9 +252,20 @@ run by hand: it prints the age of the last build and exits 1 when stale.
 
 `MUSCAT_OBSLOG_DIR` is exported inline rather than left to `.env` because cron
 runs with a minimal environment; pin it in `.env` too for manual/GUI runs (see
-[Configuration](#configuration)). `scan-yesterday` only scans the previous
-day's obslog, so a one-off manual `build-db` or `scan` never gets silently
-overwritten by the next nightly run of this job.
+[Configuration](#configuration)).
+
+`scan-yesterday` scans the previous day, then looks back at the dates 2 to 7
+days ago, because the nightly can run while a night is still being transferred
+and some deliveries arrive days late (#500). Each of those dates is scanned
+once, and again whenever its raw directory's ctime changes (the transfer
+preserves mtimes, so those do not show an arrival). What was last seen is kept
+in `$MUSCAT_OBSLOG_DIR/.recent-scan-state.json`, and only after a scan that
+wrote every CSV, so a failed scan is retried the next night. A date is held,
+not rescanned, on the same two conditions as in the weekly sweep below. Before replacing any CSV, the nightly rescan also
+checks that its parsed rows include every existing frame ID for each CCD. Like
+any rescan, this overwrites the date's obslog CSVs, so a manual edit to a CSV
+from the last 7 days does not survive. The following `build-db` picks up the
+new rows.
 
 A scan that fails for one instrument is logged at WARNING with its traceback
 in `scan.log`, and `scan-yesterday` names it in its output. It is also
@@ -260,9 +278,9 @@ complete to `scan-missing`. `muscat-db scan-failures` lists the open entries.
 
 ## Cron (weekly): backfill sweep and ingestion audit
 
-`scan-yesterday` looks at each date once, so a date that fails or arrives late
-is never revisited, and nothing used to notice. Two weekly jobs close that gap
-(#196). Run them at low priority, well clear of the 17:30 nightly:
+The nightly looks back only 7 days, so a date that fails for longer or arrives
+later than that is not revisited by it. Two weekly jobs close that gap (#196).
+Run them at low priority, well clear of the 17:30 nightly:
 
 ```
 0 3 * * 0 cd $MUSCATDB_ROOT && nice -n 19 ionice -c3 uv run muscat-db sweep --build-db >> $MUSCATDB_ROOT/logs/sweep.log 2>&1
