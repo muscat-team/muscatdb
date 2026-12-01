@@ -180,3 +180,26 @@ def test_targets_headers_explain_each_column_without_sorting(page):
     dates_help.click()
     assert _visible(page) == order
     assert page.locator('#targets-table th[data-sort-attr="dates"]').get_attribute("data-sort-dir") is None
+
+
+def test_dates_list_observed_telescopes_and_keep_nightly_frame_counts(page, live_server):
+    import sqlite3
+
+    with sqlite3.connect(live_server.db) as conn:
+        for camera, telescope in [('sinistro', 'lsc1m009'), ('sbig', 'elp0m414'), ('qhy600', 'ogg0m406')]:
+            conn.execute(
+                "INSERT INTO summaries (object, obsdate, instrument, telescope, nframes, filter, ccd) "
+                "VALUES ('TOI-1000', '261003', ?, ?, 3, 'ip', 0)",
+                (camera, telescope),
+            )
+
+    page.goto('/targets')
+    row = page.locator(f'{ROWS}[data-name="TOI-1000"]')
+    night = row.locator('.date-entry').filter(has_text='261003')
+    for camera, ids in [('sinistro', ['lsc1m005', 'lsc1m009']), ('sbig', ['elp0m414']), ('qhy600', ['ogg0m406'])]:
+        expect(night.locator(f'a[href="/{camera}/261003"]')).to_have_count(1)
+        for telescope in ids:
+            expect(night).to_contain_text(telescope)
+    expect(night).to_have_attribute('data-frames', '10')
+    page.fill('#target-search', 'ogg0m406')
+    assert _visible(page) == ['TOI-1000']

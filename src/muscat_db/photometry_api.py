@@ -291,6 +291,8 @@ class PhotometryOutputs(ResponseModel):
     site: str | None
     telescopes: list[str]
     telescope: str | None
+    # Every (site, telescope) pair with products, unfiltered; "" for a missing token.
+    scopes: list[tuple[str, str]]
     modes: list[str]
     mode: str | None
     ref_header: str | None

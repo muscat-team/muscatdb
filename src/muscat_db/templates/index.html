@@ -3,6 +3,7 @@
 {% block content %}
 <h1>MuSCAT + LCO database (Last updated on {{ last_updated }})</h1>
 
+{% set inst_codes = {'muscat': 'M1', 'muscat2': 'M2', 'muscat3': 'M3', 'muscat4': 'M4', 'sinistro': 'S', 'sbig': 'SB', 'qhy600': 'Q'} %}
 {% set identified   = targets | selectattr('is_identified') | list %}
 {% set unidentified = targets | rejectattr('is_identified') | list %}
 
@@ -22,7 +23,7 @@
 <div class="instrument-badges">
   <span class="instrument-badges-label">Filter by instrument:</span>
   {% for inst in unique_instruments %}
-    <span class="badge instrument-badge" data-instrument="{{ inst }}">{{ inst }} ({% if inst == 'muscat' %}M1{% elif inst == 'muscat2' %}M2{% elif inst == 'muscat3' %}M3{% elif inst == 'muscat4' %}M4{% elif inst == 'sinistro' %}S{% elif inst == 'sbig' %}SB{% elif inst == 'qhy600' %}Q{% endif %})</span>
+    <span class="badge instrument-badge" data-instrument="{{ inst }}">{{ inst }} ({{ inst_codes.get(inst, inst) }})</span>
   {% endfor %}
 </div>
 
@@ -59,7 +60,7 @@
     <tr>
       <th data-sort-attr="name">Object <span class="help-tooltip" title="OBJECT name as logged in the FITS headers. One target can be logged under several spellings, each on its own row.">?</span></th>
       <th data-sort-attr="normName">Normalized Target <span class="help-tooltip" title="Name that every OBJECT spelling of a target is grouped under. Opens the target page.">?</span></th>
-      <th data-sort-attr="dates">Dates &middot; Inst &middot; Nframes <span class="help-tooltip" title="Each night (YYMMDD, opens the night page) with its instrument (M1-M4: MuSCAT 1-4, S: Sinistro, SB: SBIG, Q: QHY600) and frame count. The Nframes &gt; filter above hides nights at or below its value.">?</span></th>
+      <th data-sort-attr="dates">Dates &middot; Inst / Telescope &middot; Nframes <span class="help-tooltip" title="Each night (YYMMDD, opens the night page) with its instrument (M1-M4: MuSCAT 1-4, S: Sinistro, SB: SBIG, Q: QHY600), the LCO telescopes that observed it, and frame count. The Nframes &gt; filter above hides nights at or below its value.">?</span></th>
       <th data-sort-attr="nDates"      data-sort-type="number">Ndataset (total) <span class="help-tooltip" title="Distinct observing nights for this OBJECT spelling, and in brackets the total across the normalized target.">?</span></th>
       <th data-sort-attr="filters">Filters <span class="help-tooltip" title="Bands observed on any night. Narrow-band filters are listed on their own line.">?</span></th>
       <th data-sort-attr="tags">Tags <span class="help-tooltip" title="Projects this target is tagged in; a tag opens its project page. + Tag adds one.">?</span></th>
@@ -75,7 +76,7 @@
   </thead>
   <tbody>
   {% for t in rows %}
-    {% set display_dates %}{% for d in t.dates %}{% set inst = t.date_to_inst.get(d, t.instruments[0] if t.instruments else '') %}{{ d }}{% if inst == 'muscat' %}(M1){% elif inst == 'muscat2' %}(M2){% elif inst == 'muscat3' %}(M3){% elif inst == 'muscat4' %}(M4){% elif inst == 'sinistro' %}(S){% elif inst == 'sbig' %}(SB){% elif inst == 'qhy600' %}(Q){% endif %}{% if not loop.last %},{% endif %}{% endfor %}{% endset %}
+    {% set display_dates %}{% for d, cameras in t.date_cameras.items() %}{{ d }}{% for inst, telescopes in cameras.items() %}({{ inst_codes.get(inst, inst) }}{% if telescopes %} {{ telescopes|join(' ') }}{% endif %}){% endfor %} {% endfor %}{% endset %}
     <tr data-name="{{ t.object }}"
         data-norm-name="{{ t.norm_name }}"
         data-filters="{{ t.filters|join(',') }}"
@@ -92,9 +93,10 @@
       </td>
       <td class="mono dates-cell" style="white-space:nowrap; vertical-align:top;">
         {% for d in t.dates %}
-          {% set inst = t.date_to_inst.get(d, t.instruments[0] if t.instruments else '') %}
           <div class="date-entry" data-frames="{{ t.date_frames.get(d, 0) }}" style="margin-bottom:2px;">
-            <a href="/{{ inst }}/{{ d }}">{{ d }}</a> &middot; {% if inst == 'muscat' %}M1{% elif inst == 'muscat2' %}M2{% elif inst == 'muscat3' %}M3{% elif inst == 'muscat4' %}M4{% elif inst == 'sinistro' %}S{% elif inst == 'sbig' %}SB{% elif inst == 'qhy600' %}Q{% endif %} &middot; {{ t.date_frames.get(d, 0) }}
+            {% for inst, telescopes in t.date_cameras[d].items() %}
+              {% if loop.first %}<a href="/{{ inst }}/{{ d }}">{{ d }}</a> &middot; {{ inst_codes.get(inst, inst) }}{% else %} / <a href="/{{ inst }}/{{ d }}">{{ inst_codes.get(inst, inst) }}</a>{% endif %}{% if telescopes %} ({{ telescopes|join(', ') }}){% endif %}
+            {%- endfor %} &middot; {{ t.date_frames.get(d, 0) }}
             <span class="date-filter-chips" style="display:none;">
               {% for c in t.date_filter_chips.get(d, []) %}
                 <span class="badge badge-filter-{{ c.color }}{% if c.narrow %} narrow filter-narrow-line{% endif %}">{{ c.label }}</span>

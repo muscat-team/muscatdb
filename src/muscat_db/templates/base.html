@@ -839,6 +839,9 @@
       });
     }
 
+    // Tables built after load (e.g. lazily loaded target-page sections) opt in.
+    window.initSortable = initSortable;
+
     function initAllSortable() {
       document.querySelectorAll('table').forEach(initSortable);
     }

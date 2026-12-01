@@ -33,7 +33,7 @@
     <summary>Photometric Observations ({{ datasets|length if datasets else 0 }})</summary>
     <div style="margin-top: 0.5rem;">
       <div class="search-bar">
-        <input id="dataset-search" type="text" placeholder="Search by date or instrument…" autocomplete="off">
+        <input id="dataset-search" type="text" placeholder="Search by date, instrument or telescope…" autocomplete="off">
         <span id="search-status" class="hint"></span>
         {% if datasets %}
         <a href="/api/targets/observations.csv?name={{ requested_name | urlencode }}" class="csv-btn" download title="Download all photometric observations for this target">CSV</a>
@@ -48,11 +48,12 @@
             <th data-sort-attr="date">Date <span class="help-tooltip" title="Observing night (YYMMDD). Opens that night&#x27;s page.">?</span></th>
             <th data-sort-attr="object">Object <span class="help-tooltip" title="OBJECT name as logged in the FITS headers. One target can be logged under several spellings.">?</span></th>
             <th data-sort-attr="inst">Instrument <span class="help-tooltip" title="Instrument that took the frames.">?</span></th>
+            <th data-sort-attr="telescopes">Telescope <span class="help-tooltip" title="LCO telescopes that observed this night. Each opens photometry for that telescope.">?</span></th>
             <th data-sort-attr="propid">PROPID <span class="help-tooltip" title="LCO proposal ID (PROPID header). — for MuSCAT and MuSCAT2, which have none. Nights under a proposal you may not see are hidden.">?</span></th>
             <th data-sort-attr="filters">Filters <span class="help-tooltip" title="Bands with frames on this night.">?</span></th>
             <th data-sort-attr="airmassMax" data-sort-type="number">Airmass <span class="help-tooltip" title="Lowest and highest airmass of the night&#x27;s frames. The filter below and sorting use the highest.">?</span></th>
             <th data-sort-attr="frames" data-sort-type="number"># Frames <span class="help-tooltip" title="Frames on this night, summed over all bands (cameras).">?</span></th>
-            <th data-sort-attr="phot">Phot <span class="help-tooltip" title="🔭 opens photometry for this night. Y: a full photometry run exists; N: none, or test runs only.">?</span></th>
+            <th data-sort-attr="phot">Phot <span class="help-tooltip" title="🔭 opens photometry for this night. Y: a full photometry run exists for every telescope that observed; N: missing for at least one, or test runs only.">?</span></th>
             <th data-sort-attr="fit">Fit <span class="help-tooltip" title="📈 opens the transit fit for this night. Y: a transit fit exists.">?</span></th>
             <th data-sort-attr="note">Notes <span class="help-tooltip" title="Free-text note for this night. Click a cell to add or edit it.">?</span></th>
           </tr>
@@ -60,6 +61,7 @@
             <th><input type="text" data-col="date" placeholder="YYMMDD"></th>
             <th><input type="text" data-col="object" placeholder="e.g. V1298Tau-b…"></th>
             <th><input type="text" data-col="inst" placeholder="e.g. muscat, muscat2, …"></th>
+            <th><input type="text" data-col="telescope" placeholder="e.g. elp1m006"></th>
             <th><input type="text" data-col="propid" placeholder="e.g. KEY2026B-001"></th>
             <th><input type="text" data-col="filter" placeholder="e.g. g, r, i, z"></th>
             <th><input type="text" data-col="airmass" placeholder="e.g. &lt;1.5  1.1-2"></th>
@@ -74,6 +76,7 @@
           <tr data-date="{{ dataset.date }}"
               data-object="{{ dataset.object }}"
               data-inst="{{ dataset.instrument }}"
+              data-telescopes="{{ dataset.telescopes|join(',') }}"
               data-propid="{{ dataset.proposal_id }}"
               data-filters="{{ dataset.filters|join(',') }}"
               data-airmass-max="{{ dataset.airmass_max if dataset.airmass_max is not none else '' }}"
@@ -84,10 +87,15 @@
             <td class="mono"><a href="/{{ dataset.instrument }}/{{ dataset.date }}">{{ dataset.date }}</a></td>
             <td class="mono">{{ dataset.object }}</td>
             <td class="mono">{{ dataset.instrument }}</td>
+            <td class="mono">
+              {% for tel in dataset.telescopes %}
+                <a href="/photometry?inst={{ dataset.instrument }}&amp;date={{ dataset.date }}&amp;target={{ dataset.object | urlencode }}&amp;site={{ tel[:3] }}&amp;telescope={{ tel[3:6] }}-{{ tel[6:] }}">{{ tel }}</a>{% if not loop.last %}<br>{% endif %}
+              {% else %}—{% endfor %}
+            </td>
             <td class="mono">{{ dataset.proposal_id or '—' }}</td>
             <td>
-              {% for c in dataset.filter_chips %}
-                <span class="badge badge-filter-{{ c.color }}{% if c.narrow %} narrow{% endif %}">{{ c.label }}</span>
+              {% for c in dataset.filter_chips|sort(attribute="narrow") %}
+                <span class="badge badge-filter-{{ c.color }}{% if c.narrow %} narrow filter-narrow-line{% endif %}">{{ c.label }}</span>
               {% endfor %}
             </td>
             <td class="mono">
@@ -101,7 +109,7 @@
               {% if dataset.phot == 'full' %}
                 <span style="color: var(--green); font-weight: bold;" title="Full photometry exists">Y</span>
               {% else %}
-                <span style="color: var(--red);" title="No photometry or test-run only">N</span>
+                <span style="color: var(--red);" title="{% if dataset.telescopes %}Awaiting full photometry for one or more telescopes{% else %}No photometry or test-run only{% endif %}">N</span>
               {% endif %}
             </td>
             <td style="text-align:center;">
@@ -178,6 +186,7 @@
             date:       { val: r => r.dataset.date,       build: makeText    },
             object:     { val: r => r.dataset.object,     build: makeText    },
             inst:       { val: r => r.dataset.inst,       build: makeToken   },
+            telescope:  { val: r => r.dataset.telescopes, build: makeText    },
             propid:     { val: r => r.dataset.propid,     build: makeText    },
             filter:     { val: r => r.dataset.filters,    build: makeText    },
             airmass:    { val: r => parseFloat(r.dataset.airmassMax), build: makeNumeric },
@@ -216,7 +225,7 @@
               if (q) {
                 const date = (r.dataset.date || '').toLowerCase();
                 const inst = (r.dataset.inst || '').toLowerCase();
-                ok = date.includes(q) || inst.includes(q);
+                ok = date.includes(q) || inst.includes(q) || r.dataset.telescopes.includes(q);
               }
               for (let i = 0; ok && i < colPreds.length; i++) ok = colPreds[i](r);
               r.style.display = ok ? '' : 'none';
@@ -236,6 +245,15 @@
           filter();
         })();
       </script>
+
+      <details class="phot-fold" id="precision-details" style="margin-top: 1rem;">
+        <summary><span id="precision-summary">Photometric Precision Summary</span></summary>
+        <div style="margin-top: 0.5rem;">
+          <p class="hint" id="precision-status" style="margin-top: 0;">Open to compare the precision reached by each observing setting.</p>
+          <p class="hint" style="margin-top: 0;">Lower σ<sub>10</sub> is better. Compare settings within one band, and check N and hours: nights differ in seeing and sky. Hover a column header for its definition.</p>
+          <div id="precision-content"></div>
+        </div>
+      </details>
       {% else %}
         <div class="empty-state">
           <div class="empty-icon">📭</div>
@@ -245,6 +263,187 @@
       {% endif %}
     </div>
   </details>
+
+  <script>
+    (function() {
+      const details = document.getElementById('precision-details');
+      if (!details) return;  // no datasets, so no precision fold
+      const summary = document.getElementById('precision-summary');
+      const status = document.getElementById('precision-status');
+      const content = document.getElementById('precision-content');
+      const targetName = {{ target_name | tojson }};
+      const fmt = window.MuscatFormat;
+      let loaded = false;
+      let loading = false;
+
+      function num(v, sf) {
+        return (v === null || v === undefined) ? '—' : fmt.sigFigs(v, sf);
+      }
+
+      function chip(c) {
+        const span = document.createElement('span');
+        span.className = 'badge badge-filter-' + c.color + (c.narrow ? ' narrow' : '');
+        span.textContent = c.label;
+        return span;
+      }
+
+      // columns: [header, cell(row) -> string|Node, sortValue(row) -> number|string|null,
+      //           type ('number': numeric sort, monospace; 'mono': text sort, monospace), tip]
+      function buildTable(id, columns, rows, rowClass) {
+        const wrap = document.createElement('div');
+        wrap.className = 'csv-wrap';
+        const table = document.createElement('table');
+        table.id = id;
+        table.setAttribute('data-no-resize', '');
+        const head = document.createElement('tr');
+        columns.forEach((col, i) => {
+          const th = document.createElement('th');
+          th.innerHTML = col[0];
+          if (col[4]) th.title = col[4];
+          th.dataset.sortAttr = 'c' + i;
+          if (col[3] === 'number') th.dataset.sortType = 'number';
+          head.appendChild(th);
+        });
+        const thead = document.createElement('thead');
+        thead.appendChild(head);
+        table.appendChild(thead);
+        const tbody = document.createElement('tbody');
+        rows.forEach(row => {
+          const tr = document.createElement('tr');
+          if (rowClass) tr.className = rowClass(row);
+          columns.forEach((col, i) => {
+            const td = document.createElement('td');
+            const value = col[1](row);
+            if (value instanceof Node) td.appendChild(value); else td.textContent = value;
+            if (col[3]) td.className = 'mono';
+            const key = col[2](row);
+            tr.dataset['c' + i] = (key === null || key === undefined) ? '' : String(key);
+            tr.appendChild(td);
+          });
+          tbody.appendChild(tr);
+        });
+        table.appendChild(tbody);
+        wrap.appendChild(table);
+        if (window.initSortable) window.initSortable(table);
+        return wrap;
+      }
+
+      const TIP = {
+        sigma10: "Light-curve scatter averaged in 10-minute bins (ppt): the robust spread of differences between neighbouring bin means, so a transit or slow trend barely moves it. Readout overhead counts through the cadence, so different exposures, read modes and binning compare directly. Lower is better. — for light curves shorter than {{ '%g'|format(precision_min_hours) }} h, or when gaps leave too few adjacent bin pairs.",
+        sigma10Exp: "prose2's expected per-point noise scaled to 10 minutes as white noise (ppt).",
+        ratio: "prose2's achieved point-to-point scatter over its expected noise. 1 means the light curve reaches the noise budget. Needs a run from a prose2 that writes the noise budget.",
+        beta: "σ10 over prose2's point-to-point scatter binned to 10 minutes as white noise. Above 1 indicates excess bin-to-bin scatter. Slower correlations can still be present near 1.",
+        duty: "Exposure time over cadence: the fraction of time spent collecting light.",
+        defocus: "Telescope defocus (mm, in 0.5 mm steps) logged by LCO instruments (FOCPOSN), the value with the most frames in that band. — for MuSCAT and MuSCAT2, which log an absolute focus position instead; compare FWHM for those.",
+        fwhm: "Median stellar FWHM in the light curve (pixels), from seeing plus any defocus. Pixel scales differ between instruments.",
+        pointAch: "prose2's achieved point-to-point scatter per frame (ppt).",
+        pointExp: "prose2's expected noise per frame from photon, sky, read and comparison noise (ppt).",
+        type: "Light curves under 100 frames are test sequences, where exposure, defocus, FOV and band usually vary. They are left out of the settings table.",
+      };
+
+      const SETTING_COLUMNS = [
+        ['Instrument', r => r.instrument, r => r.instrument, 'mono'],
+        ['Mode', r => r.read_mode || '—', r => r.read_mode, 'mono'],
+        ['Band', r => chip(r.band_chip), r => r.band_label],
+        ['Exp (s)', r => num(r.exptime_s, 6), r => r.exptime_s, 'number'],
+        ['Defocus (mm)', r => num(r.defocus_mm, 2), r => r.defocus_mm, 'number', TIP.defocus],
+        ['N', r => String(r.n_datasets), r => r.n_datasets, 'number',
+          'Number of science light curves (nights × telescopes) with this setting. Settings seen once are dimmed.'],
+        ['σ<sub>10</sub> median (ppt)', r => num(r.sigma10_median_ppt, 2), r => r.sigma10_median_ppt, 'number', TIP.sigma10],
+        ['σ<sub>10</sub> range', r => r.sigma10_min_ppt !== null
+            ? num(r.sigma10_min_ppt, 2) + '–' + num(r.sigma10_max_ppt, 2) : '—', r => r.sigma10_min_ppt, 'number',
+          'Best and worst σ10 among the light curves with this setting (ppt).'],
+        ['Ach/Exp', r => num(r.ratio_median, 2), r => r.ratio_median, 'number', TIP.ratio],
+        ['β', r => num(r.beta_median, 2), r => r.beta_median, 'number', TIP.beta],
+        ['Duty', r => num(r.duty_median, 2), r => r.duty_median, 'number', TIP.duty],
+        ['FWHM (pix)', r => num(r.fwhm_median_pix, 2), r => r.fwhm_median_pix, 'number', TIP.fwhm],
+      ];
+
+      function runLink(r) {
+        const a = document.createElement('a');
+        a.href = '/photometry?inst=' + encodeURIComponent(r.instrument) + '&date=' + encodeURIComponent(r.date)
+          + '&target=' + encodeURIComponent(r.object) + '&run=' + encodeURIComponent(r.run_id);
+        a.textContent = r.date;
+        return a;
+      }
+
+      const ROW_COLUMNS = [
+        ['Date', runLink, r => r.date, 'mono', 'Opens the photometry run this row was measured from: the most recent full run of that night and telescope.'],
+        ['Instrument', r => r.instrument, r => r.instrument, 'mono'],
+        ['Telescope', r => [r.site, r.telescope].filter(Boolean).join(' ') || '—', r => r.site + r.telescope, 'mono'],
+        ['Run', r => r.run_name, r => r.run_name, 'mono',
+          'Photometry run measured. Only the most recent full run of each night and telescope is adopted; older re-reductions and test runs are ignored.'],
+        ['Type', r => r.is_test ? 'test' : 'science', r => r.is_test ? 'test' : 'science', null, TIP.type],
+        ['Band', r => chip(r.band_chip), r => r.band_label],
+        ['Mode', r => r.read_mode || '—', r => r.read_mode, 'mono'],
+        ['Exp (s)', r => r.is_test ? 'varies' : num(r.exptime_s, 6), r => r.is_test ? null : r.exptime_s, 'number'],
+        ['Defocus (mm)', r => r.is_test ? 'varies' : num(r.defocus_mm, 2), r => r.is_test ? null : r.defocus_mm, 'number', TIP.defocus],
+        ['Cadence (s)', r => num(r.cadence_s, 3), r => r.cadence_s, 'number'],
+        ['Duty', r => r.is_test ? '—' : num(r.duty, 2), r => r.is_test ? null : r.duty, 'number', TIP.duty],
+        ['N', r => String(r.n_points), r => r.n_points, 'number', 'Number of frames in the light curve.'],
+        ['Hours', r => num(r.duration_h, 2), r => r.duration_h, 'number'],
+        ['FWHM (pix)', r => num(r.fwhm_pix, 2), r => r.fwhm_pix, 'number', TIP.fwhm],
+        ['σ<sub>10</sub> (ppt)', r => num(r.sigma10_ppt, 2), r => r.sigma10_ppt, 'number', TIP.sigma10],
+        ['σ<sub>10</sub> exp', r => num(r.sigma10_expected_ppt, 2), r => r.sigma10_expected_ppt, 'number', TIP.sigma10Exp],
+        ['Point ach', r => num(r.pp_achieved_ppt, 2), r => r.pp_achieved_ppt, 'number', TIP.pointAch],
+        ['Point exp', r => num(r.pp_expected_ppt, 2), r => r.pp_expected_ppt, 'number', TIP.pointExp],
+        ['Ach/Exp', r => num(r.ratio, 2), r => r.ratio, 'number', TIP.ratio],
+        ['β', r => num(r.beta, 2), r => r.beta, 'number', TIP.beta],
+      ];
+
+      function render(data) {
+        content.replaceChildren();
+        const rows = data.rows || [];
+        if (!rows.length) {
+          status.textContent = 'No reduced light curves are available for this target.';
+          return;
+        }
+        summary.textContent = 'Photometric Precision Summary (' + data.settings.length + ' settings)';
+        let note = 'Settings ordered by median σ10, best first. Settings seen on one night only are dimmed.';
+        if (data.n_test) {
+          note += ' ' + data.n_test + ' test sequence light curve' + (data.n_test === 1 ? '' : 's')
+            + ' (under ' + data.min_science_points + ' frames, settings varied) are listed per night only.';
+        }
+        status.textContent = note;
+        if (data.settings.length) {
+          content.appendChild(buildTable('precision-settings-table', SETTING_COLUMNS, data.settings,
+            s => s.n_datasets > 1 ? '' : 'precision-single'));
+        }
+        const more = document.createElement('details');
+        more.className = 'phot-fold';
+        more.id = 'precision-rows-details';
+        more.style.marginTop = '0.5rem';
+        const label = document.createElement('summary');
+        label.textContent = 'Photometric Precision per Night (' + rows.length + ' light curves)';
+        more.appendChild(label);
+        more.appendChild(buildTable('precision-rows-table', ROW_COLUMNS, rows));
+        content.appendChild(more);
+      }
+
+      function load() {
+        if (loaded || loading) return;
+        loading = true;
+        status.textContent = 'Loading precision of reduced light curves...';
+        status.style.color = 'var(--text-dim)';
+        fetch('/api/targets/precision?name=' + encodeURIComponent(targetName))
+          .then(res => res.json().then(data => ({ ok: res.ok, data: data })))
+          .then(result => {
+            if (!result.ok || !result.data.ok) throw new Error(result.data.error || 'Request failed');
+            render(result.data);
+            loaded = true;
+          })
+          .catch(err => {
+            status.textContent = 'Precision lookup failed: ' + err.message;
+            status.style.color = 'var(--red)';
+          })
+          .finally(() => { loading = false; });
+      }
+
+      details.addEventListener('toggle', function() {
+        if (details.open) load();
+      });
+    })();
+  </script>
 
   <details class="adv" id="exofop-obslog-details" style="margin-top: 1rem;">
     <summary><span id="exofop-obslog-summary">ExoFOP obslog</span>

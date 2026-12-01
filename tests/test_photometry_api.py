@@ -222,6 +222,17 @@ def test_discovery_returns_real_outputs_and_serves_them(client, tmp_path):
     assert "BJD_TDB" in file.text
 
 
+def test_outputs_lists_each_telescope_scope_on_a_multisite_night(client, tmp_path):
+    directory = tmp_path / "prose" / "sinistro" / "261003"
+    directory.mkdir(parents=True)
+    for stem in ("elp_tel06", "lsc"):
+        (directory / f"TOI-1000_sinistro_{stem}_ip_261003.csv").write_text("BJD_TDB,Flux\n1,1\n")
+    params = {"inst": "sinistro", "date": "261003", "target": "TOI-1000"}
+    response = client.get("/api/photometry/outputs", params=params)
+    assert response.status_code == 200
+    assert response.json()["scopes"] == [["elp", "1m0-06"], ["lsc", ""]]
+
+
 def test_hidden_outputs_and_runs_are_empty(client, monkeypatch):
     monkeypatch.setattr(web, "_night_hidden", lambda *a: True)
     monkeypatch.setattr(phot, "list_photometry_runs", lambda *a: pytest.fail("scanned hidden data"))
