@@ -973,20 +973,24 @@ def with_observed_bands(
     where = f"{target} on {date}" + (f" with {selection}" if selection else "")
     if not observed:
         return options, f"no frames for {where}"
+    # prose2 resolves frames to canonical band names (FILTER g -> gp), so the
+    # command names bands, and the reference band, by that name.
+    ref_band = str(options.get("ref_band") or "").strip()
+    if ref_band:
+        options["ref_band"] = _FILTER_BAND_ALIAS.get(ref_band, ref_band)
     if "bands" not in options:
         options["bands"] = observed
         return options, None
     requested = o["bands"]
     if not requested:
         return options, None  # validate_run_options reports the empty selection
-    kept = [b for b in requested if _FILTER_BAND_ALIAS.get(b, b) in observed]
+    canonical = [_FILTER_BAND_ALIAS.get(b, b) for b in requested]
+    kept = list(dict.fromkeys(b for b in canonical if b in observed))
     if not kept:
         return options, f"no frames in {', '.join(requested)} for {where}; observed bands: {', '.join(observed)}"
-    if len(kept) < len(requested):
-        logger.info(
-            "%s/%s/%s: dropping requested bands with no frames: %s",
-            inst, date, target, ", ".join(b for b in requested if b not in kept),
-        )
+    dropped = [b for b, c in zip(requested, canonical) if c not in observed]
+    if dropped:
+        logger.info("%s/%s/%s: dropping requested bands with no frames: %s", inst, date, target, ", ".join(dropped))
     options["bands"] = kept
     return options, None
 

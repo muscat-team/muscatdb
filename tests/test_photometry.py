@@ -3712,6 +3712,17 @@ class TestLaunchBands:
         assert phot.observed_bands(INST, DATE, TARGET) == ["gp", "zs"]
         assert phot.observed_bands(INST, DATE, TARGET, denied=frozenset({"SECRET-1"})) == ["gp"]
 
+    def test_requested_aliases_become_the_observed_band(self, client, tmp_path):
+        # FILTER gp frames resolve to gp in prose2, so a requested g must not reach the command as g.
+        self._frames(tmp_path, INST, DATE, TARGET, [("a.fits", "gp"), ("b.fits", "rp")])
+        body = self._command(client, INST, DATE, TARGET, {"bands": ["g"]})
+        assert body["error"] is None
+        assert self._bands(body["command"]) == ["gp"]
+        body = self._command(client, INST, DATE, TARGET, {"bands": ["g", "gp", "r"], "ref_band": "g"})
+        assert body["error"] is None
+        assert self._bands(body["command"]) == ["gp", "rp"]
+        assert "--ref_band gp" in body["command"]
+
     def test_muscat_night_without_one_camera(self, client, tmp_path):
         self._frames(tmp_path, INST, DATE, TARGET, [("a.fits", "g"), ("b.fits", "r"), ("c.fits", "i")])
         body = self._command(client, INST, DATE, TARGET, {})
