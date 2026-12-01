@@ -23,21 +23,11 @@
   .split-leg-row + .split-leg-row { margin-top: 0.5rem; }
   @media (max-width: 640px) { .split-leg-row { grid-template-columns: 1fr; } }
   #windows-table.hide-rank .col-rank, #windows-table.hide-gain .col-gain { display: none; }
-  /* Header help icons: the cell's ellipsis would hide the "?" and both the
-     cell and the scrolling table wrapper clip the CSS bubble, so these show
-     a viewport-positioned bubble (#th-tip, same look) instead. */
   /* Full page width with content-sized columns (the table opts out of the
      shared fixed-width resizer): spare width is shared out, no value is
-     truncated, and the wrapper scrolls when the page is too narrow. */
+     truncated (including the header "?" icons), and the wrapper scrolls when
+     the page is too narrow. The icons' bubble is the shared #th-tip. */
   #windows-table th, #windows-table td { max-width: none; overflow: visible; text-overflow: clip; }
-  #windows-table th .help-tooltip::after { display: none; }
-  #th-tip {
-    position: fixed; z-index: 1000; max-width: 280px; pointer-events: none;
-    font-size: 0.75rem; font-weight: 400; line-height: 1.45; text-align: left; white-space: pre-line;
-    text-transform: none; letter-spacing: normal; color: var(--text); background: var(--surface2);
-    border: 1px solid var(--border); border-radius: 6px; padding: 0.5rem 0.65rem;
-    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
-  }
   .lco-block-title { font-weight: 600; color: var(--text); border-bottom: 1px solid var(--border); padding-bottom: 0.2rem; }
   .vis-prop-leg { display: inline-flex; align-items: center; gap: 0.3rem; margin-right: 0.6rem; }
   .vis-prop-label { font-size: 0.72rem; color: var(--text-dim); text-transform: uppercase; }
@@ -207,7 +197,7 @@
     <span class="lco-msg" id="msg-windows" style="margin: 0;"></span>
   </div>
   <div class="lco-table-wrap" style="margin-top: 0.75rem;">
-    <table class="lco-table" id="windows-table" data-no-resize style="display: none; width: 100%;">
+    <table class="lco-table th-tips" id="windows-table" data-no-resize style="display: none; width: 100%;">
       <thead><tr><th><input type="checkbox" id="win-all" checked></th><th>Epoch</th><th>Visibility</th><th>Start (UTC)</th><th>Mid (UTC)</th><th>Mid unc</th><th>End (UTC)</th><th>Transit obs</th><th class="col-rank">Rank <span class="help-tooltip" title="Suggested observing order from 'Rank by info gain' (TTV model source): 1 = observe first. Ranked greedily, so each transit's rank accounts for the information the higher-ranked transits already add.">?</span></th><th class="col-gain">Gain <span class="help-tooltip" title="Information gain (bits) on the TTV parameters from measuring this one transit's mid-time, excluding what only refines the linear ephemeris. Higher is more useful; computed per transit, independent of the others.">?</span></th></tr></thead>
       <tbody id="windows-body"></tbody>
     </table>
@@ -3017,38 +3007,6 @@
     updateRequestName();
     applyAutoConfig();
   });
-  // Viewport-positioned bubble for the windows table's header help icons
-  // (see the #th-tip CSS): above the icon, or below when there is no room,
-  // kept inside the viewport horizontally.
-  (function () {
-    var tip = document.createElement('div');
-    tip.id = 'th-tip';
-    tip.setAttribute('role', 'tooltip');
-    tip.style.display = 'none';
-    document.body.appendChild(tip);
-    var table = el('windows-table');
-    function show(e) {
-      var icon = e.target.closest('th .help-tooltip');
-      if (!icon) return;
-      tip.textContent = icon.getAttribute('data-tip') || icon.getAttribute('title') || '';
-      tip.style.display = '';
-      var r = icon.getBoundingClientRect(), t = tip.getBoundingClientRect();
-      var top = r.top - t.height - 8;
-      if (top < 8) top = r.bottom + 8;
-      var left = Math.min(Math.max(8, r.left + r.width / 2 - t.width / 2), window.innerWidth - t.width - 8);
-      tip.style.top = top + 'px';
-      tip.style.left = left + 'px';
-    }
-    function hide(e) {
-      if (e.target.closest('th .help-tooltip')) tip.style.display = 'none';
-    }
-    // Keyboard focus shows the bubble too (initTooltips makes icons focusable).
-    table.addEventListener('mouseover', show);
-    table.addEventListener('focusin', show);
-    table.addEventListener('mouseout', hide);
-    table.addEventListener('focusout', hide);
-  })();
-
   el('win-filter').addEventListener('change', function () {
     applyWinFilter();
     saveScheduleState();

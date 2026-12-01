@@ -61,7 +61,7 @@ def test_filters_and_sort_survive_reload(page):
     page.goto("/targets")
     page.fill("#target-search", "toi")
     page.click('.instrument-badge[data-instrument="muscat3"]')
-    page.click('#targets-table th[data-sort-attr="name"]')
+    page.click('#targets-table th[data-sort-attr="name"]', position={"x": 4, "y": 4})  # the label, not the help mark
     # index.html saves the sort on the next animation frame, after base.html's
     # sort handler has run; a reload issued before that frame loses it.
     page.wait_for_function("localStorage.getItem('home:sort:targets-table') !== null")
@@ -103,10 +103,10 @@ def test_add_project_tag(page):
 def test_sort_reorders_multiple_targets_and_restores_the_order(page):
     page.goto("/targets")
     header = page.locator('#targets-table th[data-sort-attr="name"]')
-    header.click()
+    header.click(position={"x": 4, "y": 4})  # the label, not the help mark
     first = _visible(page)
     assert len(first) == 2
-    header.click()
+    header.click(position={"x": 4, "y": 4})
     assert _visible(page) == list(reversed(first))
     order = _visible(page)
     page.wait_for_function("""() => {
@@ -166,3 +166,16 @@ def test_failed_rename_keeps_the_original_name_and_can_be_retried(page):
     expect(cell.locator('a')).to_have_text(before)
     cell.locator('.norm-name-edit-hint').click()
     expect(cell.locator('input')).to_have_value(before)
+
+
+def test_targets_headers_explain_each_column_without_sorting(page):
+    page.goto("/targets")
+    headers = page.locator("#targets-table thead tr:first-child th")
+    assert headers.count() == headers.locator(".help-tooltip").count() == 6
+    order = _visible(page)
+    dates_help = page.locator('#targets-table th[data-sort-attr="dates"] .help-tooltip')
+    dates_help.hover()
+    expect(page.locator("#th-tip")).to_contain_text("M1-M4: MuSCAT 1-4")
+    dates_help.click()
+    assert _visible(page) == order
+    assert page.locator('#targets-table th[data-sort-attr="dates"]').get_attribute("data-sort-dir") is None

@@ -8,6 +8,7 @@ membership.
 
 from __future__ import annotations
 
+import re
 import csv
 import io
 import sqlite3
@@ -287,13 +288,14 @@ def test_homepage_drops_ra_dec_airmass_move_and_shows_tags(mock_db, monkeypatch)
 
     html = TestClient(app).get("/targets").text
 
-    assert ">Tags<" in html
+    # A header label may be followed by its help mark: ">Tags <span ...>?</span>".
+    def has_header(label):
+        return re.search(rf">\s*{re.escape(label)}\s*<", html) is not None
+
+    assert has_header("Tags")
     assert 'data-tags="FollowUp"' in html
     assert 'href="/tag?name=FollowUp"' in html
-    assert ">RA<" not in html
-    assert ">Dec<" not in html
-    assert ">Airmass<" not in html
-    assert ">Move<" not in html
+    assert not any(has_header(h) for h in ("RA", "Dec", "Airmass", "Move"))
     assert "btn-move" not in html
 
 

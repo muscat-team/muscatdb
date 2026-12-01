@@ -648,6 +648,50 @@
       _tipObs.observe(document.documentElement, { childList: true, subtree: true });
     }
 
+    // A header help mark ("?") for tables built in page script.
+    window.headerHelp = function (text) {
+      var span = document.createElement('span');
+      span.className = 'help-tooltip';
+      span.title = text;
+      span.textContent = '?';
+      return span;
+    };
+
+    // Header help icons in a table.th-tips: the scrolling table wrapper clips
+    // the CSS bubble, so they show one viewport-positioned bubble (#th-tip,
+    // same look) above the icon, or below when there is no room, kept inside
+    // the viewport horizontally.
+    (function () {
+      var ICON = 'table.th-tips th .help-tooltip';
+      var tip = null;
+      function show(e) {
+        var icon = e.target.closest && e.target.closest(ICON);
+        if (!icon) return;
+        if (!tip) {
+          tip = document.createElement('div');
+          tip.id = 'th-tip';
+          tip.setAttribute('role', 'tooltip');
+          document.body.appendChild(tip);
+        }
+        tip.textContent = icon.getAttribute('data-tip') || icon.getAttribute('title') || '';
+        tip.style.display = '';
+        var r = icon.getBoundingClientRect(), t = tip.getBoundingClientRect();
+        var top = r.top - t.height - 8;
+        if (top < 8) top = r.bottom + 8;
+        var left = Math.min(Math.max(8, r.left + r.width / 2 - t.width / 2), window.innerWidth - t.width - 8);
+        tip.style.top = top + 'px';
+        tip.style.left = left + 'px';
+      }
+      function hide(e) {
+        if (tip && e.target.closest && e.target.closest(ICON)) tip.style.display = 'none';
+      }
+      // Keyboard focus shows the bubble too (initTooltips makes icons focusable).
+      document.addEventListener('mouseover', show);
+      document.addEventListener('focusin', show);
+      document.addEventListener('mouseout', hide);
+      document.addEventListener('focusout', hide);
+    })();
+
     function initAll() {
       document.querySelectorAll('table').forEach(initTable);
     }
@@ -731,6 +775,7 @@
         th.classList.add('sortable');
         th.addEventListener('click', function (e) {
           if (e.target.closest('.col-resizer')) return;  // ignore handle clicks
+          if (e.target.closest('.help-tooltip')) return;  // a header help mark explains, it does not sort
           const dir = th.dataset.sortDir;
           const next = dir === 'asc' ? 'desc' : dir === 'desc' ? '' : 'asc';
           Array.from(headerRow.cells).forEach(h => h.removeAttribute('data-sort-dir'));
