@@ -2614,11 +2614,12 @@ _PARTIAL_FAILURE_MARKER = "photometry PARTIAL FAILURE"
 # parent was lost/killed (server --reload, watchdog) before muscat-db saw it exit.
 _SUCCESS_MARKER = "photometry SUCCEEDED"
 
-# prose2 logs this line once, early in the run, when it reaches no Gaia service
-# and has no cached catalog. The run still ends "photometry SUCCEEDED", so the
-# job stays done; NO_GAIA_WARNING is stored in its error_desc and shown as a
-# warning (#502).
-_NO_GAIA_MARKERS = ("Gaia query unavailable", "and no cache; using FWHM-only geometry")
+# prose2 logs "Gaia query unavailable (<exception>) and no cache; using FWHM-only
+# geometry" once, early in the run, when it reaches no Gaia service and has no
+# cached catalog. The exception text can span lines, so only the suffix is
+# matched. The run still ends "photometry SUCCEEDED", so the job stays done;
+# NO_GAIA_WARNING is stored in its error_desc and shown as a warning (#502).
+_NO_GAIA_MARKER = "and no cache; using FWHM-only geometry"
 NO_GAIA_WARNING = (
     "Reduced without Gaia: apertures sized from the FWHM only. "
     "Rerun when Gaia is available."
@@ -2635,7 +2636,7 @@ def _done_warning(path: Path | None) -> str:
     try:
         with open(path, errors="replace") as log:
             for line in log:
-                if all(marker in line for marker in _NO_GAIA_MARKERS):
+                if _NO_GAIA_MARKER in line:
                     return NO_GAIA_WARNING
     except OSError:
         pass

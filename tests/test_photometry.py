@@ -1900,6 +1900,22 @@ class TestReducedWithoutGaia:
         finally:
             self._clear_jobs()
 
+    def test_multiline_gaia_error_keeps_the_warning(self, monkeypatch, tmp_path):
+        # prose2 logs the service exception inside the line, and its text can
+        # contain newlines, which split the line before the no-cache suffix.
+        multiline = (
+            "2026-11-25 23:31:16 - WARNING: Gaia query unavailable (Error 500:\n"
+            "<p>The Gaia Science Archive is temporarily unavailable.</p>) and no "
+            "cache; using FWHM-only geometry\n"
+        )
+        self._finished_job(monkeypatch, tmp_path, multiline + SUCCESS_LINE)
+        try:
+            saves = self._sync(monkeypatch)
+            assert saves[-1]["state"] == "done"
+            assert saves[-1]["error_desc"] == phot.NO_GAIA_WARNING
+        finally:
+            self._clear_jobs()
+
     def test_run_with_cached_gaia_has_no_warning(self, monkeypatch, tmp_path):
         cached = (
             "WARNING: Gaia query unavailable (GaiaCatalog); using cached result "

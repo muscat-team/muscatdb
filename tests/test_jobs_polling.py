@@ -54,3 +54,21 @@ def test_done_photometry_warning_is_reported_as_a_warning(monkeypatch):
     finished = TestClient(web.app).get('/api/jobs/status', params={'watch': key}).json()['finished'][key]
     assert finished['warnings'] == [photometry.NO_GAIA_WARNING]
     assert finished['error_desc'] == ''
+
+
+def test_done_fit_warning_is_reported_under_both_keys(monkeypatch):
+    # Jobs pages loaded before #502 read fit_warnings; current pages read warnings.
+    import json
+
+    key = 'transit_fit:muscat3/261020/T/r1'
+    health = {'warnings': ['Min bulk ESS 399 below 400']}
+    job = dict(key=key, type='transit_fit', inst='muscat3', date='261020', target='T',
+               state='done', elapsed=10, started_at=0, error_desc='',
+               params=json.dumps({'fit_health': health}))
+    monkeypatch.setattr(web, '_jobs_with_lco_archive_rows', lambda: [job])
+    monkeypatch.setattr(web.fit, '_discover_orphan_fits', lambda _: [])
+    monkeypatch.setattr(web, '_visible_jobs', lambda rows: rows)
+    monkeypatch.setattr(web, '_live_elapsed', lambda _: 10)
+    finished = TestClient(web.app).get('/api/jobs/status', params={'watch': key}).json()['finished'][key]
+    assert finished['warnings'] == health['warnings']
+    assert finished['fit_warnings'] == health['warnings']

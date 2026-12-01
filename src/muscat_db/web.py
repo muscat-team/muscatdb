@@ -8405,6 +8405,8 @@ def jobs_status(active_only: bool = False, watch: Annotated[list[str] | None, Qu
             error_desc = "" if warnings and j.get("type") == "photometry" else j.get("error_desc", "") or ""
             finished[j["key"]] = {
                 "warnings": warnings,
+                # Jobs pages loaded before #502 still read fit_warnings.
+                "fit_warnings": warnings if j.get("type") in ("transit_fit", "ttv_fit") else [],
                 "key": j["key"],
                 "type": j.get("type", ""),
                 "inst": j.get("inst", ""),
