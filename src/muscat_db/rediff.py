@@ -29,9 +29,12 @@ import re
 import shutil
 import tempfile
 from pathlib import Path
+from zipfile import BadZipFile
+
+import numpy as np
 
 from muscat_db import postprocess as pp
-from muscat_db.photometry import _REDIFF_MODULE, _prose_prefix
+from muscat_db.photometry import MULTISITE_SITES, _REDIFF_MODULE, _prose_prefix
 
 logger = logging.getLogger("muscat_db.rediff")
 
@@ -130,6 +133,94 @@ def _read_applied(rdir: Path) -> dict:
     except (OSError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}
+
+
+def input_selection(csv: Path, inst: str) -> dict | None:
+    """Match the product stem and read small selection arrays without loading fluxes."""
+    csv = csv.resolve()
+    match = re.fullmatch(r"(.+)_(\d{6}(?:_full)?)", csv.stem)
+    if not match:
+        return None
+    stem, date = match.groups()
+    target, separator, _ = stem.partition(f"_{inst}_")
+    if not separator:
+        return None
+    # Site and telescope are part of the observation, even if several products
+    # share a legacy night directory. Everything after them is the band name.
+    prefix = re.escape(target + "_" + inst)
+    if inst in MULTISITE_SITES:
+        sites = "|".join(map(re.escape, MULTISITE_SITES[inst]))
+        prefix += rf"(?:_(?:{sites}))?(?:_tel[0-9]+)?"
+    product = re.compile(rf"(?P<observation>{prefix})(?:_(?P<bands>.+))?")
+    curve = product.fullmatch(stem)
+    if not curve or not (band := curve["bands"]):
+        return None
+    suffix = f"_{date}_flux_datacube.npz"
+    matches = []
+    try:
+        for path in csv.parent.glob("*" + suffix):
+            cube_name = product.fullmatch(path.name.removesuffix(suffix))
+            if not cube_name or cube_name["observation"] != curve["observation"]:
+                continue
+            requested = cube_name["bands"]
+            if requested and f"_{band}_" not in f"_{requested}_":
+                continue
+            # The filename has the requested bands. The cube has successful
+            # bands in processing order, which can differ after WCS selection.
+            with np.load(path, allow_pickle=False) as cube:
+                if band in cube["__bands__"].tolist():
+                    matches.append(_band_selection(csv, band, cube))
+    except (OSError, BadZipFile, ValueError, TypeError, KeyError, IndexError):
+        return None
+    return matches[0] if len(matches) == 1 else None
+
+
+def _band_selection(csv: Path, band: str, cube) -> dict | None:
+    unit = str(cube[f"{band}__aper_unit"].item())
+    backup = pp._backup_dir(csv.parent, _BACKUP_DIRNAME)
+    if backup.is_dir():
+        # The re-diff manifest identifies the pre-clip CSV when a clip is active.
+        base = pp._backup_dir(csv.parent) / csv.name
+        stat = csv.stat()
+        if base.is_file():
+            clip_manifest = pp._read_manifest(csv.parent) or {}
+            if clip_manifest.get(csv.name) != [stat.st_size, stat.st_mtime_ns]:
+                return None
+            stat = base.stat()
+        manifest = pp._read_manifest(csv.parent, _BACKUP_DIRNAME) or {}
+        applied = _read_applied(csv.parent)
+        if ((backup / "publishing").exists() or not applied
+                or manifest.get(csv.name) != [stat.st_size, stat.st_mtime_ns]):
+            return None
+        if band in applied:
+            custom = applied[band]
+            return {"source": "Custom", "aper_unit": unit,
+                    **{k: custom[k] for k in ("comparisons", "aperture", "aper_radius", "weighting")}}
+
+    aperture = int(cube[f"{band}__aperture"].item())
+    weights = cube[f"{band}__weights"][aperture]
+    order = np.argsort(-weights, kind="stable")
+    indices = order[(weights[order] > 0) & (order != cube[f"{band}__target_index"].item())]
+    if not indices.size:
+        return None
+    normalized = weights[indices] / weights[indices].sum()
+    weighting = "equal"
+    if not np.allclose(normalized, normalized[0]):
+        # Historical cubes can retain the weights without naming their ensemble.
+        weighting = "unequal"
+        if "__meta__" in cube.files:
+            try:
+                meta = json.loads(cube["__meta__"].item())
+            except (TypeError, ValueError):
+                meta = None
+            if isinstance(meta, dict):
+                if meta.get("comp_ensemble") == "bright":
+                    weighting = "flux"
+                elif meta.get("comp_ensemble") == "greedy":
+                    weighting = "broeg"
+    return {"source": "Pipeline", "comparisons": cube[f"{band}__star_ids"][indices].tolist(),
+            "aperture": aperture, "aper_radius": float(cube[f"{band}__aper_radii"][aperture]),
+            "aper_unit": unit, "weighting": weighting}
 
 
 def _state(rdir: Path) -> dict:
