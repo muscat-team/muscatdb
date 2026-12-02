@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
 from muscat_db import exposure, exposure_model, precision
 from muscat_db.database import PRECISION_CALIBRATION_SCHEMA
+from muscat_db.product_visibility import read_product_pin
 from muscat_db.transit_obs import LCO_SITES
 
 BIN_S = 600
@@ -128,7 +129,12 @@ def calibrate(conn, manifest):
         if p.defocus_mm > model.max_defocus_mm:
             raise ValueError(f"{path.name}: defocus exceeds the calibrated range")
         try:
+            pin = read_product_pin(path.parent, "photometry") if run_id else None
             sample = measure(p, path, model)
+            if run_id:
+                if read_product_pin(path.parent, "photometry") != pin:
+                    raise ValueError("Source provenance changed during import")
+                sample["source_pin"] = pin
             sample["model"] = model.as_dict()
             sample["run_id"] = run_id
             groups[p.instrument, p.band, p.mode].append(sample)
@@ -153,7 +159,7 @@ def calibrate(conn, manifest):
         )
 
 
-def visible_comparisons(conn, visibility):
+def visible_comparisons(conn, visibility, *, is_admin=False):
     groups = []
     for inst, band, mode, factor, payload in conn.execute(
         "SELECT instrument, band, mode, factor, samples_json FROM precision_calibration "
@@ -165,7 +171,12 @@ def visible_comparisons(conn, visibility):
         for s in samples:
             p = s["product"]
             night = date.fromisoformat(p["night"]).strftime("%y%m%d")
-            if visibility.hidden("photometry", inst, night, p["target"], s["run_id"]):
+            if s["run_id"]:
+                pin = s.get("source_pin")
+                visible = is_admin if pin is None else visibility.pinned_visible(pin)
+            else:
+                visible = not visibility.hidden("photometry", inst, night, p["target"], "")
+            if not visible:
                 if not s["held_out"]:
                     fit_visible = False
                 continue
