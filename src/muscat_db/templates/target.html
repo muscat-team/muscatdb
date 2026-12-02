@@ -368,11 +368,11 @@
       }
 
       const ROW_COLUMNS = [
-        ['Date', runLink, r => r.date, 'mono', 'Opens the photometry run this row was measured from: the most recent full run of that night and telescope.'],
+        ['Date', runLink, r => r.date, 'mono', 'Opens the photometry run this row was measured from: the most recent full run with a usable light curve for that night and telescope.'],
         ['Instrument', r => r.instrument, r => r.instrument, 'mono'],
         ['Telescope', r => [r.site, r.telescope].filter(Boolean).join(' ') || '—', r => r.site + r.telescope, 'mono'],
         ['Run', r => r.run_name, r => r.run_name, 'mono',
-          'Photometry run measured. Only the most recent full run of each night and telescope is adopted; older re-reductions and test runs are ignored.'],
+          'Photometry run measured. Only the most recent full run with a usable light curve for each night and telescope is adopted; older re-reductions and test runs are ignored.'],
         ['Type', r => r.is_test ? 'test' : 'science', r => r.is_test ? 'test' : 'science', null, TIP.type],
         ['Band', r => chip(r.band_chip), r => r.band_label],
         ['Mode', r => r.read_mode || '—', r => r.read_mode, 'mono'],
