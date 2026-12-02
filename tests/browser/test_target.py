@@ -6,6 +6,7 @@ import csv
 import re
 import shutil
 
+from PIL import Image
 from playwright.sync_api import expect
 import pytest
 
@@ -175,7 +176,7 @@ def science_run(live_server):
     run.mkdir(parents=True)
     rows = "".join(f"{2461316.60 + i * 0.001:.5f},{1.0 + 0.001 * (-1) ** i:.5f},0.001\n" for i in range(120))
     (run / "TOI-1000_sinistro_ip_261003.csv").write_text("BJD_TDB,Flux,Flux_err\n" + rows)
-    (run / "TOI-1000_sinistro_ip_261003_ref.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+    Image.new("RGB", (16, 16)).save(run / "TOI-1000_sinistro_ip_261003_ref.png")
     (run / "_webrun_meta.json").write_text('{"run_id": "s1", "run_name": "s1"}')
     yield run
     shutil.rmtree(run.parent)
@@ -226,6 +227,10 @@ def test_precision_rows_sort_and_link_each_night_to_its_run(page, science_run):
 
     nights.first.locator("a").click()
     page.wait_for_url("**/photometry?**")
+    preview = page.get_by_role("img", name="ip ref", exact=True)
+    preview.scroll_into_view_if_needed()
+    expect(preview).to_have_attribute("src", re.compile("preview_width="))
+    preview.evaluate("img => img.decode()")
     from urllib.parse import parse_qs, urlsplit
     query = parse_qs(urlsplit(page.url).query)
     assert query["inst"] == ["sinistro"] and query["date"] == ["261003"] and query["run"] == ["s1"]
