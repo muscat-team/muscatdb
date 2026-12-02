@@ -2752,11 +2752,8 @@ def export_targets_csv():
 
 
 def _lco_telescope_filename_re(inst: str) -> re.Pattern:
-    """Filename-prefix regex for an instrument's TELESCOP-style unit token,
-    e.g. ``cpt1m010-`` for sinistro (``1m0``) or ``ogg0m406-`` for sbig/qhy600
-    (``0m4``)."""
-    prefix = re.escape(phot._TELESCOPE_PREFIX.get(inst, "1m0"))
-    return re.compile(rf"^[a-z]{{3}}{prefix}(\d{{2}})-")
+    """Filename-prefix regex for an instrument's TELESCOP-style unit token."""
+    return phot.telescope_filename_re(inst)
 
 
 def _multisite_obslog(db: str, inst: str, date: str, target: str, denied: frozenset[str] = frozenset()):
@@ -8794,7 +8791,7 @@ def jobs_rerun(request: Request, payload: dict = Body(...)):
     guard = _ReplaceGuard(job["type"], *guard_place, target, _confirm_of(payload))
     if job["type"] == "photometry":
         result = phot.start_run(inst, date, target, options=options, test_run=p.get("test_run", True), user_name=user_name,
-                                authorize_run=guard)
+                                authorize_run=guard, denied=_viewer_denied())
     elif job["type"] == "transit_fit":
         result = fit.start_fit(inst, date, target, options=options, test_run=p.get("test_run", False), selected_csvs=_restrict_csv_selection(inst, date, target, p.get("selected_csvs")), user_name=user_name,
                                authorize_run=guard)
@@ -9017,7 +9014,7 @@ def photometry_run(request: Request, payload: phot_api.RunRequest):
         return phot_api.response(phot_api.ActionResponse, {"ok": False, "error": telescope_err}, status_code=400)
     guard = _ReplaceGuard("photometry", inst, date, target, _confirm_of(payload))
     result = guard.after(phot.start_run(inst, date, target, options=options, test_run=test_run, user_name=user_name,
-                                        authorize_run=guard))
+                                        authorize_run=guard, denied=_viewer_denied()))
     if result.get("ok"):
         return phot_api.response(phot_api.ActionResponse, result)
     # 429 when a per-user job cap refused the launch (issue #265), 400 otherwise.
@@ -9034,12 +9031,15 @@ def photometry_command(payload: phot_api.CommandRequest):
     target = (payload.get("target") or "").strip()
     options = payload.get("options") or {}
     test_run = bool(payload.get("test_run", False))
-    error = phot.validate_run_options(phot.normalize_run_options(options), inst=inst)
     # Surface the multi-site/multi-telescope block as a command error so the
     # page disables the run buttons and shows why until a choice is made. Both
     # read the obslog, so a hidden target skips them, as a never-observed name
-    # (no frames) effectively does.
+    # (no frames) effectively does. The bands follow the launch (#513).
     hidden = _night_hidden(inst, date, target)
+    error = None
+    if not hidden:
+        options, error = phot.with_observed_bands(inst, date, target, options, _viewer_denied())
+    error = error or phot.validate_run_options(phot.normalize_run_options(options), inst=inst)
     if not error and not hidden:
         error = _site_required_error(_db_path(), inst, date, target, options)
     if not error and not hidden:

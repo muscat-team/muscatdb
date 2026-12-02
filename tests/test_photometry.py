@@ -3609,6 +3609,133 @@ class TestRoutes:
         assert _normalize_target_name("TIC245728942(WASP-999)") == "TIC245728942"
 
 
+class TestLaunchBands:
+    """A launch requests only bands with frames, because prose2 >= 3.10 counts
+    a requested band with no frames as failed and ends in PARTIAL FAILURE (#513)."""
+
+    @pytest.fixture
+    def client(self, prose_dir, tmp_path, monkeypatch):
+        from fastapi.testclient import TestClient
+        monkeypatch.setenv("MUSCAT_DB_PATH", str(tmp_path / "muscat.db"))
+        from muscat_db.web import app
+        with TestClient(app) as c:
+            yield c
+
+    @staticmethod
+    def _frames(tmp_path, inst, date, target, rows):
+        """Insert frames from ``(filename, filter)`` or ``(filename, filter, read_mode)`` rows."""
+        import sqlite3
+        with sqlite3.connect(tmp_path / "muscat.db") as conn:
+            conn.executemany(
+                "INSERT INTO frames (instrument, obsdate, ccd, filename, object, filter, read_mode) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                [(inst, date, 0, row[0], target, row[1], row[2] if len(row) > 2 else None) for row in rows],
+            )
+
+    def _two_elp_telescopes(self, tmp_path):
+        # Two telescopes at one site on one night, each in its own filter.
+        self._frames(tmp_path, "sinistro", "250710", "HIP67522", [
+            ("elp1m008-fa05-20250710-0010-e91", "zs"),
+            ("elp1m006-fa03-20250710-0011-e91", "gp"),
+        ])
+
+    def _command(self, client, inst, date, target, options):
+        r = client.post("/api/photometry/command", json={
+            "inst": inst, "date": date, "target": target, "test_run": False, "options": options,
+        })
+        assert r.status_code == 200
+        return r.json()
+
+    @staticmethod
+    def _bands(command):
+        import shlex
+        args = shlex.split(command)
+        i = args.index("--bands") + 1
+        bands = []
+        while i < len(args) and not args[i].startswith("--"):
+            bands.append(args[i])
+            i += 1
+        return bands
+
+    def test_default_bands_follow_the_chosen_telescope(self, client, tmp_path):
+        self._two_elp_telescopes(tmp_path)
+        body = self._command(client, "sinistro", "250710", "HIP67522", {"site": "elp", "telescope": "1m0-08"})
+        assert body["error"] is None
+        assert self._bands(body["command"]) == ["zs"]
+
+    def test_requested_band_without_frames_is_dropped(self, client, tmp_path):
+        self._two_elp_telescopes(tmp_path)
+        body = self._command(client, "sinistro", "250710", "HIP67522",
+                             {"bands": ["gp", "zs"], "site": "elp", "telescope": "1m0-08"})
+        assert body["error"] is None
+        assert self._bands(body["command"]) == ["zs"]
+
+    def test_refused_when_no_requested_band_has_frames(self, client, tmp_path):
+        self._two_elp_telescopes(tmp_path)
+        body = self._command(client, "sinistro", "250710", "HIP67522",
+                             {"bands": ["gp"], "site": "elp", "telescope": "1m0-08"})
+        assert "no frames in gp" in body["error"]
+        assert "observed bands: zs" in body["error"]
+
+    def test_launch_is_refused_before_anything_starts(self, client, tmp_path):
+        self._two_elp_telescopes(tmp_path)
+        result = phot.start_run("sinistro", "250710", "HIP67522",
+                                {"bands": ["gp", "rp"], "site": "elp", "telescope": "1m0-08"})
+        assert result["ok"] is False
+        assert "no frames in gp, rp" in result["error"]
+
+    def test_bands_follow_the_chosen_read_mode(self, client, tmp_path):
+        # prose2 keeps only the chosen --mode's frames, so the other mode's filter has none.
+        self._frames(tmp_path, "sinistro", "250710", "HIP67522", [
+            ("elp1m008-fa05-20250710-0010-e91", "gp", "full_frame"),
+            ("elp1m008-fa05-20250710-0011-e91", "zs", "central_2k_2x2"),
+        ])
+        body = self._command(client, "sinistro", "250710", "HIP67522",
+                             {"site": "elp", "telescope": "1m0-08", "mode": "full_frame"})
+        assert body["error"] is None
+        assert self._bands(body["command"]) == ["gp"]
+
+    def test_selection_without_frames_is_refused(self, client, tmp_path):
+        # The obslog knows the night, so an empty selection is an error, not a fallback.
+        self._two_elp_telescopes(tmp_path)
+        options = {"site": "elp", "telescope": "1m0-05"}
+        body = self._command(client, "sinistro", "250710", "HIP67522", options)
+        assert body["error"] == "no frames for HIP67522 on 250710 with elp 1m0-05"
+        result = phot.start_run("sinistro", "250710", "HIP67522", options)
+        assert result == {"ok": False, "error": "no frames for HIP67522 on 250710 with elp 1m0-05"}
+
+    def test_frames_of_denied_proposals_do_not_count(self, client, tmp_path):
+        import sqlite3
+        self._frames(tmp_path, INST, DATE, TARGET, [("a.fits", "g"), ("b.fits", "z_s")])
+        with sqlite3.connect(tmp_path / "muscat.db") as conn:
+            conn.execute("UPDATE frames SET proposal_id = 'SECRET-1' WHERE filename = 'b.fits'")
+        assert phot.observed_bands(INST, DATE, TARGET) == ["gp", "zs"]
+        assert phot.observed_bands(INST, DATE, TARGET, denied=frozenset({"SECRET-1"})) == ["gp"]
+
+    def test_requested_aliases_become_the_observed_band(self, client, tmp_path):
+        # FILTER gp frames resolve to gp in prose2, so a requested g must not reach the command as g.
+        self._frames(tmp_path, INST, DATE, TARGET, [("a.fits", "gp"), ("b.fits", "rp")])
+        body = self._command(client, INST, DATE, TARGET, {"bands": ["g"]})
+        assert body["error"] is None
+        assert self._bands(body["command"]) == ["gp"]
+        body = self._command(client, INST, DATE, TARGET, {"bands": ["g", "gp", "r"], "ref_band": "g"})
+        assert body["error"] is None
+        assert self._bands(body["command"]) == ["gp", "rp"]
+        assert "--ref_band gp" in body["command"]
+
+    def test_muscat_night_without_one_camera(self, client, tmp_path):
+        self._frames(tmp_path, INST, DATE, TARGET, [("a.fits", "g"), ("b.fits", "r"), ("c.fits", "i")])
+        body = self._command(client, INST, DATE, TARGET, {})
+        assert body["error"] is None
+        assert self._bands(body["command"]) == ["gp", "rp", "ip"]
+
+    def test_night_without_obslog_filters_keeps_the_defaults(self, client, tmp_path):
+        self._frames(tmp_path, INST, DATE, TARGET, [("a.fits", None)])
+        body = self._command(client, INST, DATE, TARGET, {})
+        assert body["error"] is None
+        assert self._bands(body["command"]) == ["gp", "rp", "ip", "zs"]
+
+
 class TestTransitFitJobs:
     def test_sync_jobs_marks_invalid_pending_target_error(self, monkeypatch):
         from muscat_db import transit_fit as fit
