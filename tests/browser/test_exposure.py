@@ -383,6 +383,8 @@ def test_open_precision_comparison(page, live_server):
     import json
     import sqlite3
 
+    from tests.browser.conftest import PROXY_SECRET
+
     page.goto(URL)
     page.get_by_role("link", name="Compare predictions with achieved MuSCAT3 precision").click()
     expect(page.get_by_role("heading", name="Achieved MuSCAT3 precision")).to_be_visible()
@@ -398,11 +400,20 @@ def test_open_precision_comparison(page, live_server):
     expect(page.get_by_role("columnheader", name="Bins")).to_be_visible()
     sample.pop("bins")
     sample["pairs"] = 12
+    # A named sample imported before source snapshots were stored.
+    sample["run_id"] = "full-run"
     with sqlite3.connect(live_server.db) as conn:
         conn.execute("UPDATE precision_calibration SET samples_json = ?", (json.dumps([sample]),))
     page.reload()
     expect(page.get_by_text("10-minute precision assuming white noise.", exact=False)).to_be_visible()
     expect(page.get_by_role("columnheader", name="Frame pairs")).to_be_visible()
     expect(cells).to_have_text(["2025-01-01", "Star", "Held out", "12", "100.0", "180.0", "200.0"])
+    # The default page identity is the seeded admin. Read the same row as an
+    # ordinary observer through the same trusted proxy and real role lookup.
+    page.context.set_extra_http_headers({"X-Forwarded-User": "ordinary", "X-MuSCAT-Proxy-Secret": PROXY_SECRET})
+    response = page.reload()
+    assert response.status == 200
+    expect(page.get_by_text("No calibration products are available to display.")).to_be_visible()
+    expect(cells).to_have_count(0)
     page.get_by_role("link", name="Exposure calculator", exact=True).last.click()
     expect(page.locator("#calc-btn")).to_be_visible()
