@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import math
 import statistics
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import replace
 from functools import lru_cache
 from pathlib import Path
@@ -103,7 +103,8 @@ def _lightcurve_stats_cached(path: str, _mtime_ns: int) -> dict | None:
         return None
     t = pd.to_numeric(df["BJD_TDB"], errors="coerce").to_numpy()
     f = pd.to_numeric(df["Flux"], errors="coerce").to_numpy()
-    finite_t = np.sort(t[np.isfinite(t)])
+    usable = np.isfinite(t) & np.isfinite(f)
+    finite_t = np.sort(t[usable])
     if finite_t.size < 2:
         return None
     sigma, n_bins = binned_scatter(t, f)
@@ -113,7 +114,7 @@ def _lightcurve_stats_cached(path: str, _mtime_ns: int) -> dict | None:
         values = values[np.isfinite(values)]
         fwhm = float(np.median(values)) if values.size else None
     return {
-        "n_points": int(np.isfinite(f).sum()),
+        "n_points": int(finite_t.size),
         "cadence_s": float(np.median(np.diff(finite_t)) * SECONDS_PER_DAY),
         "duration_h": float((finite_t[-1] - finite_t[0]) * 24.0),
         "sigma10": sigma,
@@ -134,7 +135,7 @@ def lightcurve_stats(path: Path) -> dict | None:
     return _lightcurve_stats_cached(str(path), mtime_ns)
 
 
-def latest_runs(inst: str, runs: Iterable, outputs: Mapping) -> list:
+def latest_runs(inst: str, runs: Iterable, outputs: Mapping, has_lightcurve: Callable) -> list:
     """The newest finished run of each (site, telescope), from newest-first ``runs``.
 
     A night's runs on different telescopes are separate datasets; runs on the
@@ -152,7 +153,9 @@ def latest_runs(inst: str, runs: Iterable, outputs: Mapping) -> list:
         telescope = out.get("telescope") or run.telescope
         if telescope.startswith("tel") and telescope[3:].isdigit():
             telescope = phot._telescope_token_to_value(telescope[3:], inst)
-        chosen.setdefault((site, telescope), replace(run, site=site, telescope=telescope))
+        key = (site, telescope)
+        if key not in chosen and has_lightcurve(run, out):
+            chosen[key] = replace(run, site=site, telescope=telescope)
     return list(chosen.values())
 
 
@@ -257,7 +260,16 @@ def dataset_rows(
     runs, outputs = phot.list_photometry_runs(inst, date, target)
     rows = []
     visible = (r for r in runs if not visibility.hidden("photometry", inst, date, target, r.run_id))
-    for run in latest_runs(inst, visible, outputs):
+
+    def has_lightcurve(run, out):
+        run_dir = phot.run_output_dir(inst, date, target, run.run_id or None)
+        for products in (out.get("bands") or {}).values():
+            csv = (products.get("csv") or {}).get("file")
+            if csv and lightcurve_stats(run_dir / csv) is not None:
+                return True
+        return False
+
+    for run in latest_runs(inst, visible, outputs, has_lightcurve):
         out = outputs.get(run.run_id or None) or {}
         run_dir = phot.run_output_dir(inst, date, target, run.run_id or None)
         site, telescope = run.site, run.telescope
