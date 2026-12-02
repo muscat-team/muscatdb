@@ -2872,12 +2872,62 @@ def _status_warnings(state: str, error_desc: str) -> tuple[list[str], str]:
     """Split a done job's stored warning out of ``error_desc`` for display.
 
     Any non-empty ``error_desc`` on a done row is shown as a warning, so the
-    two ``done`` saves in :func:`sync_jobs` (which store ``_done_warning``) must
+    two ``done`` saves in :func:`sync_jobs` (which store ``_done_warnings``) must
     stay its only writers for done photometry rows.
     """
     if state == "done" and error_desc:
         return [error_desc], ""
     return [], error_desc
+
+
+# prose2 writes this record to the results directory at the end of every run,
+# with one entry per requested band (v3.10.0 and later).
+_BAND_OUTCOMES_NAME = "band_outcomes.json"
+
+
+def read_band_outcomes(rdir: Path, target: str) -> dict[str, dict] | None:
+    """The per-band records prose2 wrote for ``target`` in ``rdir``, or None.
+
+    None covers a missing or unreadable file, a record version other than 1,
+    and a record of another target: legacy runs of several targets share one
+    results directory.
+    """
+    try:
+        record = json.loads((rdir / _BAND_OUTCOMES_NAME).read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(record, dict) or record.get("version") != 1 or record.get("target") != target:
+        return None
+    bands = record.get("bands")
+    if not isinstance(bands, dict) or not all(isinstance(b, dict) for b in bands.values()):
+        return None
+    return bands
+
+
+def _partial_warning(log: Path | None, inst: str, date: str, target: str, run_id: str = "") -> str:
+    """The warning for a run that reduced some of its bands, or "".
+
+    Non-empty only when the log reports a partial failure and prose2's record
+    shows at least one usable and one failed band. Such a run finishes as done
+    with this warning instead of as an error (#452). A partial-failure log
+    without a record, or with no usable band, stays an error.
+    """
+    if not _log_has_partial_failure(log):
+        return ""
+    bands = read_band_outcomes(run_output_dir(inst, date, target, run_id), target)
+    if not bands:
+        return ""
+    failed = {name: b for name, b in bands.items() if b.get("outcome") != "usable"}
+    if not failed or len(failed) == len(bands):
+        return ""
+    reasons = "; ".join(f"{name}: {b.get('failure_reason') or 'failed'}" for name, b in failed.items())
+    return f"{len(bands) - len(failed)} of {len(bands)} bands reduced. {reasons}"
+
+
+def _done_warnings(log: Path | None, inst: str, date: str, target: str, run_id: str = "") -> str:
+    """Every warning to store on a done job, as one string ("" when none)."""
+    found = (_partial_warning(log, inst, date, target, run_id), _done_warning(log))
+    return " ".join(w for w in found if w)
 
 
 def _finalize_config() -> jobs.FinalizeConfig:
@@ -2921,7 +2971,12 @@ def _log_quiescent(log_path_: Path, now: float) -> bool:
 
 
 def _resolve_job_state(job: "Job", now: float | None = None) -> tuple[str, int | None, bool]:
-    return jobs.resolve_job_state(job, _finalize_config(), now)
+    state, rc, is_terminal = jobs.resolve_job_state(job, _finalize_config(), now)
+    if is_terminal and state == "error" and _partial_warning(
+        job.log_path, job.inst, job.date, job.target, job.run_id
+    ):
+        state = "done"  # Some bands reduced: done with a warning (#452).
+    return state, rc, is_terminal
 
 
 def _pending_status(inst: str, date: str, target: str, run_id: str = "") -> dict | None:
@@ -3061,7 +3116,9 @@ def job_status(inst: str, date: str, target: str, run_id: str = "") -> dict:
     elif state == "cancelled":
         error_desc = "Cancelled by user"
     elif state == "done":
-        warnings, error_desc = _status_warnings(state, _done_warning(job_log))
+        warnings, error_desc = _status_warnings(
+            state, _done_warnings(job_log, job.inst, job.date, job.target, job.run_id)
+        )
     return {
         "state": state,
         "returncode": rc,
@@ -3317,7 +3374,10 @@ def sync_jobs() -> None:
                 continue
 
             error_desc = ""
-            if persist_state == "done" and _log_has_partial_failure(job.log_path):
+            warning = ""
+            if persist_state == "done":
+                warning = _done_warnings(job.log_path, job.inst, job.date, job.target, job.run_id)
+            if persist_state == "done" and _log_has_partial_failure(job.log_path) and not warning:
                 persist_state = "error"
                 job.state = "error"
                 error_desc = _get_error_desc(job.log_path, persist_rc)
@@ -3326,7 +3386,7 @@ def sync_jobs() -> None:
             elif persist_state == "cancelled":
                 error_desc = "Cancelled by user"
             elif persist_state == "done":
-                error_desc = _done_warning(job.log_path)
+                error_desc = warning
 
             store.save(
                 type_="photometry",
@@ -3397,17 +3457,18 @@ def sync_jobs() -> None:
             # finished. Trust the log's success marker over the lost parent so a
             # completed reduction is not falsely reported as "exited with code -1".
             lp = log_path(inst, date, target, run_id)
-            if _log_has_success(lp) and not _log_has_partial_failure(lp):
+            partial = _partial_warning(lp, inst, date, target, run_id)
+            if partial or (_log_has_success(lp) and not _log_has_partial_failure(lp)):
                 store.save(
                     type_="photometry",
                     inst=inst,
                     date=date,
                     target=target,
                     state="done",
-                    returncode=0,
+                    returncode=3 if partial else 0,
                     elapsed=elapsed,
                     started_at=started_at,
-                    error_desc=_done_warning(lp),
+                    error_desc=_done_warnings(lp, inst, date, target, run_id),
                     run_id=run_id,
                 )
                 database.refresh_target_status(target)
