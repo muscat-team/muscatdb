@@ -4660,7 +4660,8 @@ def precision_calibration_page():
 
     conn = exp_calc._conn()
     try:
-        groups = visible_comparisons(conn, _product_visibility())
+        user = _CURRENT_USER.get()
+        groups = visible_comparisons(conn, _product_visibility(), is_admin=bool(user) and is_admin_user(_db_path(), user))
     finally:
         conn.close()
     return _render("precision_calibration.html", groups=groups)

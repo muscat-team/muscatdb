@@ -117,10 +117,16 @@ def _pin_entry(entry: dict, resolve: RunDirResolver) -> dict:
                        str(entry.get("target") or ""), run_id)
     except ValueError:
         return entry
+    pin = read_product_pin(rdir, level)
+    return entry if pin is None else {**entry, "pinned": pin}
+
+
+def read_product_pin(rdir: Path, level: str) -> dict | None:
+    """Snapshot the maker and inputs of the product in this directory."""
     record = product_record.read_record(rdir)
     if record is None or record.get("level") != level:
-        return entry
-    return {**entry, "pinned": {"maker": product_record.maker(record), "inputs": record.get("inputs")}}
+        return None
+    return {"maker": product_record.maker(record), "inputs": record.get("inputs")}
 
 
 class ProductVisibility:
@@ -262,6 +268,10 @@ class ProductVisibility:
                 _depth=depth + 1,
             )
         return False
+
+    def pinned_visible(self, pin: dict) -> bool:
+        """Apply this viewer's grants to a saved product snapshot."""
+        return not self.denied or self._pinned_visible(pin, 0)
 
     def _pinned_visible(self, pinned: object, depth: int) -> bool:
         """Whether the manifest pinned into a product input is visible: its

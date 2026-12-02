@@ -7,10 +7,11 @@ from unittest.mock import Mock
 import pytest
 from typer.testing import CliRunner
 
-from muscat_db import exposure, exposure_model, precision
+from muscat_db import exposure, exposure_model, precision, product_record
 from muscat_db.cli import app
 from muscat_db.database import _APP_OWNED_TABLES
 from muscat_db.precision_calibration import visible_comparisons
+from muscat_db.product_visibility import ProductVisibility
 from muscat_db.transit_obs import LCO_SITES
 
 
@@ -38,6 +39,9 @@ def test_archive_calibration_and_holdout(tmp_path):
         night = f"25010{n}"
         root = tmp_path / "muscat3" / night / "_runs" / "Star" / "default"
         root.mkdir(parents=True)
+        proposal = ["TRAIN", "PUBLIC", "HELD"][n - 1]
+        inputs = [{"kind": "frames", "resolved": True, "proposal_ids": [proposal]}]
+        product_record.write_record(root, product_record.build_record("photometry", author="observer", inputs=inputs))
         path = root / f"Star_muscat3_rp_{night}.csv"
         start = 2460676.5 + n
         rows = ["BJD_TDB,Flux,Airmass"]
@@ -84,8 +88,14 @@ def test_archive_calibration_and_holdout(tmp_path):
 
     result = run()
     assert result.exit_code == 0, (result.output, result.exception)
-    visible = Mock()
-    visible.hidden.return_value = False
+
+    def source_dir(level, inst, night, target, run_id):
+        return tmp_path / inst / night / "_runs" / target / run_id
+
+    def viewer(*denied):
+        return ProductVisibility("reader", frozenset(denied), Mock(), run_dir=source_dir)
+
+    visible = viewer()
     (group,) = visible_comparisons(conn, visible)
     expected_factor = median(reference[:2]) / (expected * 1e6)
     assert group["factor"] == pytest.approx(expected_factor)
@@ -96,11 +106,25 @@ def test_archive_calibration_and_holdout(tmp_path):
     assert held["predicted_ppm"] == pytest.approx(expected * 1e6)
     assert held["achieved_ppm"] == pytest.approx(reference[-1])
     assert "precision_calibration" in _APP_OWNED_TABLES
-    visible.hidden.assert_called_with("photometry", "muscat3", "250103", "Star", "default")
-    visible.hidden.side_effect = lambda level, inst, night, target, run: night == "250101"
-    (redacted,) = visible_comparisons(conn, visible)
+    for p in products:
+        product_record.write_record((tmp_path / p["csv_path"]).parent, product_record.build_record(
+            "photometry", author="reader", inputs=[{"kind": "manual"}],
+        ))
+    (redacted,) = visible_comparisons(conn, viewer("TRAIN"))
     assert redacted["factor"] is None
-    assert len(redacted["rows"]) == 2
+    assert [row["product"]["night"] for row in redacted["rows"]] == ["2025-01-02", "2025-01-03"]
+    (training,) = visible_comparisons(conn, viewer("HELD"))
+    assert training["factor"] == pytest.approx(expected_factor)
+    assert len(training["rows"]) == 2
+
+    # Old named samples without snapshots require explicit administrator access.
+    samples = json.loads(conn.execute("SELECT samples_json FROM precision_calibration").fetchone()[0])
+    for sample in samples:
+        del sample["source_pin"]
+    conn.execute("UPDATE precision_calibration SET samples_json=?", (json.dumps(samples),))
+    conn.commit()
+    assert visible_comparisons(conn, viewer()) == []
+    assert visible_comparisons(conn, viewer(), is_admin=True)[0]["factor"] == pytest.approx(expected_factor)
 
     manifest.write_text(json.dumps(products + products[:1]))
     assert run().exit_code != 0
