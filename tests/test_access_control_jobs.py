@@ -193,6 +193,55 @@ def _post(client, path, payload, user="alice"):
     return client.post(path, headers=_headers(user), json=payload)
 
 
+def test_launch_bands_ignore_frames_a_viewer_may_not_see(client, env, monkeypatch):
+    # One telescope, one night, two proposals in different filters (#513): the
+    # restricted proposal's filter must not reach a non-admin's command.
+    conn = sqlite3.connect(env)
+    conn.create_aggregate("coord_repr", 2, CoordRepr)
+    conn.executemany(
+        """INSERT INTO frames
+           (instrument, obsdate, ccd, filename, object, jd_start, ut_start,
+            exptime, read_mode, filter, ra, declination, airmass, focus, pa,
+            proposal_id)
+           VALUES (?, '260106', ?, ?, 'SHAREDTGT', 6.0, '00:00:00', 10, 'full_frame', ?, '', '', 1, 0, NULL, ?)""",
+        # Separate summary groups, so the night stays visible through the open one.
+        [(INST, 0, "lsc1m005-fa15-20260106-0001-e91", "gp", _OPEN),
+         (INST, 1, "lsc1m005-fa15-20260106-0002-e91", "zs", _RESTRICTED)],
+    )
+    conn.execute("DELETE FROM summaries")
+    _insert_summary_rows(conn, _summary_rows(conn))
+    conn.commit()
+    conn.close()
+    database.clear_all_caches()
+
+    def bands(user):
+        r = _post(client, "/api/photometry/command", {
+            "inst": INST, "date": "260106", "target": "SHAREDTGT", "test_run": False,
+            "options": {"site": "lsc", "telescope": "1m0-05"},
+        }, user=user)
+        assert r.status_code == 200 and r.json()["error"] is None, r.json()
+        args = r.json()["command"].split()
+        i = args.index("--bands") + 1
+        return args[i:next((j for j in range(i, len(args)) if args[j].startswith("--")), len(args))]
+
+    assert bands("alice") == ["gp"]
+    assert bands("root") == ["gp", "zs"]
+
+    # The launch itself passes the viewer's restrictions to start_run.
+    seen = {}
+
+    def fake_start_run(*args, **kwargs):
+        seen.update(kwargs)
+        return {"ok": False, "error": "stub"}
+
+    monkeypatch.setattr(phot, "start_run", fake_start_run)
+    _post(client, "/api/photometry/run", {
+        "inst": INST, "date": "260106", "target": "SHAREDTGT", "test_run": True,
+        "options": {"site": "lsc", "telescope": "1m0-05"},
+    })
+    assert _RESTRICTED.upper() in {p.upper() for p in seen["denied"]}
+
+
 @pytest.mark.parametrize("endpoint", ["runs", "outputs"])
 def test_photometry_discovery_respects_proposal_access(client, endpoint):
     params = dict(inst=INST, date="260102", target="HIDDENTGT")

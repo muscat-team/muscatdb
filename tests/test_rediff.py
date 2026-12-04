@@ -367,3 +367,86 @@ class TestEndpoints:
         assert info.status_code == 200 and info.json()["restorable"] is True
         restore = self._post("rediff/restore", body)
         assert restore.status_code == 400 and "nothing to restore" in restore.json()["error"]
+
+
+@pytest.mark.parametrize(("ensemble", "weighting"), [
+    ("bright", "flux"), ("greedy", "broeg"), (None, "unequal"),
+])
+def test_transit_fit_records_each_copied_selection_across_restore(run_dir, tmp_path, monkeypatch, ensemble, weighting):
+    import numpy as np
+    from muscat_db import transit_fit as fit
+
+    fields = {"__meta__": json.dumps({"comp_ensemble": ensemble})} if ensemble else {}
+    for band in ("gp", "rp"):
+        for key, value in {
+            "aperture": 0, "aper_radii": [4., 6.], "aper_unit": "px",
+            "star_ids": [9, 1, 2], "target_index": 0, "weights": [[0., .8, .2]],
+        }.items():
+            fields[f"{band}__{key}"] = value
+    np.savez(run_dir / f"{TARGET}_{INST}_gp_rp_{DATE}_flux_datacube.npz",
+             __bands__=["gp", "rp"], **fields)
+    monkeypatch.setattr(pp, "_run_sync", _fake_prose(run_dir, []))
+    csvs = [run_dir / GP_CSV, run_dir / RP_CSV]
+
+    def snapshot(name):
+        dest = tmp_path / name
+        dest.mkdir()
+        fit._write_fit_inputs(dest, INST, DATE, TARGET, csvs, {"tc_pred": "2460807.84"})
+        return fit._read_run_meta(dest)["input_selections"]
+
+    assert rd.rediff(INST, DATE, TARGET, RUN, SEL, apply=True)["ok"]
+    applied = snapshot("custom")
+    assert applied[GP_CSV] == dict(source="Custom", comparisons=[3, 5], aperture=1,
+                                   aper_radius=6., aper_unit="px", weighting="equal")
+    assert applied[RP_CSV] == dict(source="Pipeline", comparisons=[1, 2], aperture=0,
+                                   aper_radius=4., aper_unit="px", weighting=weighting)
+    monkeypatch.setattr(pp, "_run_sync", _fake_clip(run_dir))
+    assert pp.postprocess(INST, DATE, TARGET, RUN, 5., 2, 5, apply=True)["ok"]
+    assert snapshot("clipped") == applied
+    assert pp.restore_clip(INST, DATE, TARGET, RUN)["ok"]
+    assert rd.restore_rediff(INST, DATE, TARGET, RUN)["ok"]
+    restored = snapshot("restored")
+    assert restored[GP_CSV] == restored[RP_CSV] == applied[RP_CSV]
+    assert fit._read_run_meta(tmp_path / "custom")["input_selections"] == applied
+    assert (tmp_path / "custom" / GP_CSV).read_bytes() != (tmp_path / "restored" / GP_CSV).read_bytes()
+
+
+@pytest.mark.parametrize("bands", [["rp", "gp"], ["gp"]])
+def test_selection_for_successful_band_in_requested_band_set(tmp_path, bands):
+    import numpy as np
+
+    prefix = "T_sinistro_lsc_tel05"
+    csv = tmp_path / f"{prefix}_gp_250512_full.csv"
+    csv.touch()
+    fields = dict(__bands__=bands, gp__aper_unit="pix", gp__aperture=0,
+                  gp__weights=[[0., 1.]], gp__target_index=0, gp__star_ids=[0, 7], gp__aper_radii=[4.])
+    for observation in (prefix, "T_sinistro_lsc_tel06"):
+        np.savez(tmp_path / f"{observation}_gp_rp_250512_full_flux_datacube.npz", **fields)
+    assert rd.input_selection(csv, "sinistro")["comparisons"] == [7]
+    np.savez(tmp_path / f"{prefix}_gp_rp_ip_250512_full_flux_datacube.npz", **fields)
+    assert rd.input_selection(csv, "sinistro") is None
+
+
+@pytest.mark.parametrize("changed", [GP_CSV, RP_CSV])
+def test_concurrent_change_keeps_saved_fit_inputs(run_dir, tmp_path, monkeypatch, changed):
+    from muscat_db import transit_fit as fit
+
+    dest = tmp_path / "fit"
+    dest.mkdir()
+    saved = {name: f"saved {name}".encode() for name in (GP_CSV, RP_CSV, "fit.yaml", "sys.yaml", "meta.yaml")}
+    for name, data in saved.items():
+        (dest / name).write_bytes(data)
+    original_copy = fit._copy_lightcurve_for_timer
+
+    def copy_during_apply(source, *args):
+        copied = original_copy(source, *args)
+        if source.name == RP_CSV:
+            with (source.parent / changed).open("a") as stream:
+                stream.write("2460807.86,1.001,0.002\n")
+        return copied
+
+    monkeypatch.setattr(fit, "_copy_lightcurve_for_timer", copy_during_apply)
+    monkeypatch.setattr(fit, "fit_output_dir", lambda *args: dest)
+    result = fit.start_fit(INST, DATE, TARGET, {"tc_pred": "2460807.84"}, test_run=True)
+    assert result == {"ok": False, "error": f"{changed} changed while preparing fit inputs. Retry the fit."}
+    assert {p.name: p.read_bytes() for p in dest.iterdir()} == saved

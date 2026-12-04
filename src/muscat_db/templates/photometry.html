@@ -173,16 +173,16 @@
       <span class="site-label">Site:</span>
       {% for s in outputs.sites %}
       <a class="site-chip {% if s == sel_site %}active{% endif %}"
-         href="{{ base_qs ~ '&site=' ~ s ~ telescope_qs ~ mode_qs }}">{{ s }}</a>
+         href="{{ base_qs ~ '&site=' ~ s ~ mode_qs }}">{{ s }}</a>
       {% endfor %}
     </div>
     {% endif %}
-    {% if outputs and outputs.telescopes | length > 1 %}
+    {% if telescope_scopes %}
     <div class="site-chips">
       <span class="site-label">Telescope:</span>
-      {% for tel in outputs.telescopes %}
-      <a class="site-chip {% if tel == sel_telescope %}active{% endif %}"
-         href="{{ base_qs ~ site_qs ~ '&telescope=' ~ tel ~ mode_qs }}">{{ tel }}</a>
+      {% for scope in telescope_scopes %}
+      <a class="site-chip{% if scope == active_scope %} active{% endif %}{% if not scope.has_run %} no-run{% endif %}"
+         href="{{ base_qs ~ '&telescope=' ~ scope.telescope }}">{{ scope.label }}</a>
       {% endfor %}
     </div>
     {% endif %}
@@ -200,7 +200,7 @@
       <span class="site-label">Run:</span>
       {% for r in runs %}
       <a class="site-chip {% if r.run_id == sel_run %}active{% endif %}"
-         href="{{ base_qs ~ site_qs ~ telescope_qs ~ mode_qs ~ '&run=' ~ (r.run_id or '__legacy__') }}">{{ run_labels[r.run_id] }}</a>{% endfor %}
+         href="{{ base_qs ~ telescope_qs ~ '&run=' ~ (r.run_id or '__legacy__') }}">{{ run_labels[r.run_id] }}</a>{% endfor %}
     </div>
     {% endif %}
   </div>
@@ -296,8 +296,17 @@
       <summary><h2>Noise budget</h2></summary>
       <p class="hint">Per-point noise in ppt from the saved reduction. Achieved scatter uses successive flux differences; the ratio compares it with expected total noise. These are engine diagnostics, not a transit-fit uncertainty estimate.</p>
       <div style="overflow-x:auto;">
-        <table id="noise-budget" style="width:auto;">
-          <thead><tr><th>Band</th>{% for key, label in noise_columns %}<th>{{ label }}</th>{% endfor %}</tr></thead>
+        {% set noise_help = {
+            "photon_ppt": "Shot noise from photons detected from the target.",
+            "sky_ppt": "Noise contributed by the sky background in the target aperture.",
+            "read_ppt": "Detector read noise contributed by pixels in the target aperture.",
+            "comparison_ppt": "Noise contributed by the comparison-star ensemble.",
+            "expected_ppt": "Predicted total per-point scatter of the differential flux, in ppt.",
+            "achieved_ptp_ppt": "Measured per-point scatter from successive differential flux measurements, in ppt.",
+            "ratio": "Achieved point-to-point scatter divided by expected total noise. One means the two agree."
+        } %}
+        <table class="th-tips" id="noise-budget" style="width:auto;">
+          <thead><tr><th>Band</th>{% for key, label in noise_columns %}<th>{{ label }} <span class="help-tooltip" title="{{ noise_help[key] }}">?</span></th>{% endfor %}</tr></thead>
           <tbody>{% for band, budget in outputs.noise_budget.items() %}
             <tr><th>{{ band }}</th>{% for key, label in noise_columns %}<td>{{ '%.3f'|format(budget[key]) if budget.get(key) is not none else '—' }}</td>{% endfor %}</tr>
           {% endfor %}</tbody>
@@ -369,7 +378,7 @@
     <div class="empty-state error">
       <div class="empty-icon">⚠</div>
       <div id="phot-no-reduction">
-        <h2>No reduction found</h2>
+        <h2>{% if active_scope and not active_scope.has_run %}No reduction yet for {{ active_scope.label }}{% else %}No reduction found{% endif %}</h2>
         <p>No prose outputs yet for this target — configure options below and run.</p>
       </div>
       <div id="phot-no-reference" hidden>
@@ -896,7 +905,14 @@
 
   // ----- persistent job: resume or show banner across page navigations -----
   function saveJob() { MuscatStorage.setJSON(JOB_KEY, { inst: inst, date: date, target: target, run_id: runId }); }
-  function clearJob() { MuscatStorage.remove(JOB_KEY); }
+  function sameJob(saved, job) {
+    return saved && saved.inst === job.inst && saved.date === job.date &&
+      saved.target === job.target && (saved.run_id || '') === (job.run || '');
+  }
+  function currentJob() { return { inst: inst, date: date, target: target, run: runId }; }
+  function clearJob(job) {
+    if (sameJob(MuscatStorage.getJSON(JOB_KEY, null), job || currentJob())) MuscatStorage.remove(JOB_KEY);
+  }
   // Defined here but invoked at the end of the script, after cancelBtn, logEl,
   // runBtns, and polling are assigned. Calling it inline would run setRunning()
   // while those vars are still undefined, so the cancel button would never show
@@ -907,10 +923,12 @@
     // session or another tab). This keeps the Run buttons disabled and the
     // Cancel button visible whenever the server reports an active/queued job.
     if (inst && date && target) {
+      var checkedRun = runId;
       var cqs = 'inst=' + encodeURIComponent(inst) + '&date=' + encodeURIComponent(date) + '&target=' + encodeURIComponent(target);
       if (runId) cqs += '&run=' + encodeURIComponent(runId);
       fetch('/api/photometry/status?' + cqs).then(function (r) { return r.json(); }).then(function (s) {
-        renderRunStatus(s.state, s.error_desc);
+        if (checkedRun !== runId) return;
+        renderRunStatus(s.state, s.error_desc, s.warnings);
         if (s.state === 'pending' || s.state === 'running' || s.state === 'cancelling' || s.state === 'finalizing') {
           saveJob();
           setRunning(true);
@@ -925,6 +943,7 @@
           // whatever (possibly cached) state the page loaded with.
           setRunning(false);
           clearJob();
+          if (getActiveJobs().length) poll();
           // A run that failed or was cancelled since this page was last
           // rendered would otherwise vanish here -- job_status() already has
           // it (via _persisted_status), but nothing on this page read it, so
@@ -1208,6 +1227,11 @@
   }
 
   restoreOptions();
+  {% if active_scope %}
+  if (siteSel) siteSel.value = {{ run_defaults.site|tojson }};
+  if (telescopeSel) telescopeSel.value = {{ run_defaults.telescope|tojson }};
+  {% if run_defaults.mode %}if (modeSel) modeSel.value = {{ run_defaults.mode|tojson }};{% endif %}
+  {% endif %}
 
   // Apply URL parameter overrides (e.g., ?overwrite=false overrides localStorage)
   (function () {
@@ -1544,7 +1568,7 @@
     error:      ['Failed',      'badge-error'],
     cancelled:  ['Cancelled',   'badge-cancelled']
   };
-  function renderRunStatus(state, errorDesc) {
+  function renderRunStatus(state, errorDesc, warnings) {
     if (!statusEl) return;
     var noReference = document.getElementById('phot-no-reference');
     if (noReference) {
@@ -1559,6 +1583,11 @@
       return;
     }
     var html = '<span class="badge ' + info[1] + ' status-badge">' + info[0] + '</span>';
+    if (state === 'done' && warnings && warnings.length) {
+      // Same wording as the Jobs page (#502).
+      html = '<span class="badge badge-amber status-badge">Done with warnings</span> ' +
+        MuscatDom.escapeHtml(warnings.join(', '));
+    }
     if (state === 'error' && errorDesc) {
       html += ' <span class="error-desc mono" style="color:var(--red);margin-left:0.5rem;">' + MuscatDom.escapeHtml(errorDesc) + '</span>';
     }
@@ -1601,7 +1630,7 @@
     }
     // Background job(s) from saved state
     var saved = MuscatStorage.getJSON(JOB_KEY, null);
-    if (saved && saved.inst && !(saved.inst === inst && saved.date === date && saved.target === target)) {
+    if (saved && saved.inst && !sameJob(saved, currentJob())) {
       jobs.push({ inst: saved.inst, date: saved.date, target: saved.target, run: saved.run_id || '' });
     }
     return jobs;
@@ -1709,7 +1738,8 @@
   // Site/telescope/mode are both reduction options and URL view filters.  A
   // normal reload would retain the old query string, so navigate with the
   // current filter values instead.
-  function navigateSinistroFilters() {
+  function navigateSinistroFilters(event) {
+    if (event.target === siteSel && telescopeSel) telescopeSel.value = '';
     saveOptions();
     var qs = new URLSearchParams();
     if (inst) qs.set('inst', inst);
@@ -1718,7 +1748,6 @@
     if (siteSel && siteSel.value) qs.set('site', siteSel.value);
     if (telescopeSel && telescopeSel.value) qs.set('telescope', telescopeSel.value);
     if (modeSel && modeSel.value) qs.set('mode', modeSel.value);
-    if (runId) qs.set('run', runId);
     if (typeof window.showLoading === 'function') {
       window.showLoading('Updating…');
     }
@@ -1892,7 +1921,7 @@
   function handleStatusResponse(jobSpec, s) {
     // Update current target's log if this is the job we're monitoring on this page
     if (jobSpec.inst === inst && jobSpec.date === date && jobSpec.target === target && (jobSpec.run || '') === (runId || '')) {
-      renderRunStatus(s.state, s.error_desc);
+      renderRunStatus(s.state, s.error_desc, s.warnings);
       if (s.log) {
         logEl.innerHTML = MuscatDom.ansiToHtml(s.log);
         logEl.scrollTop = logEl.scrollHeight;
@@ -1977,7 +2006,7 @@
     if (!banner || !bannerMsg || !bannerLink) return;
 
     if (s.state === 'none') {
-      clearJob();
+      clearJob(jobSpec);
       banner.style.display = 'none';
       return;
     }
@@ -1991,7 +2020,7 @@
     } else if (s.state === 'pending') {
       nextPollDelay = Math.min(nextPollDelay || 7000, 7000);
     } else if (s.state === 'done' || s.state === 'error' || s.state === 'cancelled') {
-      clearJob();
+      clearJob(jobSpec);
       setTimeout(function () { banner.style.display = 'none'; }, 15000);
     }
   }
@@ -2047,6 +2076,9 @@
       }
       if (res.run_id !== undefined) {
         runId = res.run_id || '';
+        var url = new URL(window.location.href);
+        url.searchParams.set('run', runId || '__legacy__');
+        window.history.replaceState(null, '', url);
         saveJob();
       }
       if (res.queued) {
@@ -2347,7 +2379,7 @@
   }
   function rediffReport(d) {
     var html = d.applied ? '<p style="font-weight:600;color:var(--green);margin:0 0 0.4rem;">Applied into ' + escH(d.summary_png || 'summary figure') + '.</p>' : '';
-    html += '<table class="mono" style="border-collapse:collapse;margin:0 0 0.5rem;"><tr><th>band</th><th>set</th><th>comparisons</th><th>aperture</th><th>std (ppt)</th><th>p2p (ppt)</th></tr>';
+    html += '<table class="th-tips mono" style="border-collapse:collapse;margin:0 0 0.5rem;"><tr><th>band</th><th>set <span class="help-tooltip" title="Comparison-star selection and weighting used to form the reference flux.">?</span></th><th>comparisons <span class="help-tooltip" title="Star IDs included in the comparison ensemble.">?</span></th><th>aperture <span class="help-tooltip" title="Radius used to sum the stellar flux for this reduction.">?</span></th><th>std (ppt) <span class="help-tooltip" title="Standard deviation of the differential light curve, in parts per thousand.">?</span></th><th>p2p (ppt) <span class="help-tooltip" title="Point-to-point scatter measured from successive flux differences, in parts per thousand.">?</span></th></tr>';
     Object.keys(d.bands || {}).forEach(function (band) {
       ['default', 'default_equal', 'custom'].forEach(function (kind) {
         var p = d.bands[band][kind];

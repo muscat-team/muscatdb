@@ -28,17 +28,16 @@ commits installed in separate environments, selected by `deploy/engines.toml`
 and `deploy/workers.toml`. muscat-db stores their inputs, launches them as
 background jobs, and renders their outputs; the science lives in the packages.
 
-The photometry pin is prose2 3.8.0. It measures each source's peak inside its
-photometric aperture, screens comparison stars for saturation in every frame,
-identifies the target in Gaia at the observing epoch, discards a frame that
-raises instead of aborting the run, caps comparison-star imputation, and fails
-a band whose target it cannot locate rather than reducing the brightest source
-instead (pass `--tID` to choose it). A run that loses some bands exits with
-code 3 and is shown as an error. Its new comparison-ensemble options
-(`--comp_ensemble`, `--comp_criterion`, `--clip_star_sigma`) are off by default
-and not yet exposed in the web interface. It retains the 3.5.x native-unit saturation
-limits, per-band shared-reference screening, and the 3.5.1 exposure-midpoint,
-measurement-uncertainty, and invalid-target corrections.
+The photometry pin is prose2 3.10.0, installed in `prose-prod-3.10.0`.
+This release reports per-band outcomes and can add an undetected target at
+its position from a trusted WCS. It also improves Gaia querying and frame
+alignment for sparse fields. Photometry retains per-frame saturation screening,
+exposure-midpoint timestamps, and comparison-star selection controls in the
+**Precision** section. A band whose target cannot be located, either as a
+detected source or at a trusted on-detector position, fails and produces a
+numbered reference chart for selecting the target with `--tID`. See
+[target identification](docs/science.md#target-identification) before relying
+on a target that was not detected.
 Existing reductions and transit fits keep their original results; rerun them
 under a new run name to obtain the corrections while preserving the comparison.
 CSV/NPZ formats and existing command options remain compatible. The new
@@ -119,6 +118,8 @@ for credentials, leases, resume behavior, and rollout checks.
 | qhy600 | 1 | `*` (any LCO 0.4m site) | `/data/QHY600CMOS` |
 
 Sinistro/sbig/qhy600 scan the reduced `*e91.fits` frames produced by LCO BANZAI, regardless of site prefix (`elp1m008-`, `coj1m003-`, `cpt1m013-`, `ogg0m406-`, `coj0m416-`, …). sbig (SBIG STL-6303, `INSTRUME` prefix `kb`) is archival-only -- LCO's live instrument API has no schedulable instrument_type for it. qhy600 (QHY600 CMOS on DeltaRho 350, `INSTRUME` prefix `sq`) is the current live 0.4m camera and is schedulable; both prefixes and the full header convention (WCS, `GAIN=1`, `CONFMODE`) are confirmed against real archived frames.
+
+For measured and predicted scatter scaled to ten minutes assuming white noise, see the [MuSCAT3 precision calibration guide](docs/precision-calibration.md).
 
 The exposure calculator uses these instrument references when scaling its
 MuSCAT3 calibration. Full well is in electrons, gain in electrons/ADU, pixel
@@ -253,9 +254,20 @@ run by hand: it prints the age of the last build and exits 1 when stale.
 
 `MUSCAT_OBSLOG_DIR` is exported inline rather than left to `.env` because cron
 runs with a minimal environment; pin it in `.env` too for manual/GUI runs (see
-[Configuration](#configuration)). `scan-yesterday` only scans the previous
-day's obslog, so a one-off manual `build-db` or `scan` never gets silently
-overwritten by the next nightly run of this job.
+[Configuration](#configuration)).
+
+`scan-yesterday` scans the previous day, then looks back at the dates 2 to 7
+days ago, because the nightly can run while a night is still being transferred
+and some deliveries arrive days late (#500). Each of those dates is scanned
+once, and again whenever its raw directory's ctime changes (the transfer
+preserves mtimes, so those do not show an arrival). What was last seen is kept
+in `$MUSCAT_OBSLOG_DIR/.recent-scan-state.json`, and only after a scan that
+wrote every CSV, so a failed scan is retried the next night. A date is held,
+not rescanned, on the same two conditions as in the weekly sweep below. Before replacing any CSV, the nightly rescan also
+checks that its parsed rows include every existing frame ID for each CCD. Like
+any rescan, this overwrites the date's obslog CSVs, so a manual edit to a CSV
+from the last 7 days does not survive. The following `build-db` picks up the
+new rows.
 
 A scan that fails for one instrument is logged at WARNING with its traceback
 in `scan.log`, and `scan-yesterday` names it in its output. It is also
@@ -268,9 +280,9 @@ complete to `scan-missing`. `muscat-db scan-failures` lists the open entries.
 
 ## Cron (weekly): backfill sweep and ingestion audit
 
-`scan-yesterday` looks at each date once, so a date that fails or arrives late
-is never revisited, and nothing used to notice. Two weekly jobs close that gap
-(#196). Run them at low priority, well clear of the 17:30 nightly:
+The nightly looks back only 7 days, so a date that fails for longer or arrives
+later than that is not revisited by it. Two weekly jobs close that gap (#196).
+Run them at low priority, well clear of the 17:30 nightly:
 
 ```
 0 3 * * 0 cd $MUSCATDB_ROOT && nice -n 19 ionice -c3 uv run muscat-db sweep --build-db >> $MUSCATDB_ROOT/logs/sweep.log 2>&1
@@ -692,6 +704,12 @@ with each file's name and SHA-256, the mapping, facility and band) to
 `$MUSCAT_PROSE_DIR/external/<yymmdd>/_runs/<target>/upload-<sha8>/`. The
 transit fit lists it under the pseudo-instrument **external** and passes the
 mapped covariates to timer under their own names.
+
+The Transit Fit light-curve picker shows the comparison star IDs, aperture radius
+and weighting for each CSV with a matching flux datacube. Open **Photometry used
+by this fit** in the results to see the selection saved when each CSV was copied.
+Applying or restoring photometry later does not change that record. Older fits
+and inputs without selection metadata show **Selection not recorded**.
 
 For prose2 light curves the transit fit hands timer a fixed set of covariates,
 whatever else the CSV holds: `Bkg`, `Peak` (ADU or e-), `Airmass`, `Dx(pix)`,

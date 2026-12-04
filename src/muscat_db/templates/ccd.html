@@ -6,7 +6,7 @@
   / <a href="/{{ instrument }}/{{ obsdate }}" class="crumb">{{ obsdate }}</a>
   / CCD{{ ccd }}</h1>
 
-<table>
+<table class="th-tips">
 <thead>
   <tr>
     <th>Frame</th>
@@ -14,14 +14,14 @@
     <th>JD</th>
     <th>UT</th>
     <th>Exptime</th>
-    <th>Mode</th>
+    <th>Mode <span class="help-tooltip" title="Detector readout mode recorded for this frame.">?</span></th>
     <th>Filter</th>
     <th>RA</th>
     <th>Dec</th>
     <th>Airmass</th>
-    <th>Focus</th>
+    <th>Focus <span class="help-tooltip" title="{{ ('Absolute focus position from FOC-VAL, in ' ~ ('micrometres' if instrument == 'muscat2' else 'millimetres') ~ '.') if instrument in ('muscat', 'muscat2') else 'Secondary-mirror focus offset from FOCPOSN, in millimetres.' }}">?</span></th>
     {% if frames and frames[0].get("pa") %}
-    <th>PA</th>
+    <th>PA <span class="help-tooltip" title="Recorded position angle of the field, in degrees.">?</span></th>
     {% endif %}
   </tr>
 </thead>

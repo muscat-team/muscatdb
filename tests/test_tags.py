@@ -8,6 +8,7 @@ membership.
 
 from __future__ import annotations
 
+import re
 import csv
 import io
 import sqlite3
@@ -287,13 +288,14 @@ def test_homepage_drops_ra_dec_airmass_move_and_shows_tags(mock_db, monkeypatch)
 
     html = TestClient(app).get("/targets").text
 
-    assert ">Tags<" in html
+    # A header label may be followed by its help mark: ">Tags <span ...>?</span>".
+    def has_header(label):
+        return re.search(rf">\s*{re.escape(label)}\s*<", html) is not None
+
+    assert has_header("Tags")
     assert 'data-tags="FollowUp"' in html
     assert 'href="/tag?name=FollowUp"' in html
-    assert ">RA<" not in html
-    assert ">Dec<" not in html
-    assert ">Airmass<" not in html
-    assert ">Move<" not in html
+    assert not any(has_header(h) for h in ("RA", "Dec", "Airmass", "Move"))
     assert "btn-move" not in html
 
 
@@ -603,17 +605,14 @@ def test_tag_page_shows_phot_fit_done_and_ttv_link(mock_db, monkeypatch):
 
     html = TestClient(app).get("/tag?name=FollowUp").text
 
-    assert ">Photometry done<" in html
-    assert ">Transit fit done<" in html
-    assert ">TTV<" in html
+    headers = re.findall(r"<th\b[^>]*>\s*([^<]+?)\s*<", html)
+    assert {"Photometry done", "Transit fit done", "TTV"}.issubset(headers)
     assert 'data-phot-done="1"' in html
     assert 'data-fit-done="0"' in html
     assert 'data-ttv-done="True"' in html
     assert 'href="/ephemeris?targets=TESTOBJ"' in html
     assert 'title="TTV fit exists">Y</span>' in html
-    assert ">Dates<" not in html
-    assert ">Ndataset<" not in html
-    assert ">Filters<" not in html
+    assert {"Dates", "Ndataset", "Filters"}.isdisjoint(headers)
     assert 'id="nframe-filter"' not in html
 
 

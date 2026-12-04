@@ -1,5 +1,8 @@
 {% extends "base.html" %}
 {% block title %}Transit Fit — MuSCAT-db{% endblock %}
+{% macro selection_label(s) -%}
+  {% if s %}{{ s.source }} · stars {{ s.comparisons | join(', ') }} · aperture {{ '%g' | format(s.aper_radius) }} {{ s.aper_unit }} · {{ 'Broeg' if s.weighting == 'broeg' else s.weighting }} weights{% else %}Selection not recorded{% endif %}
+{%- endmacro %}
 {% block content %}
 <style>
   /* Page-specific styles only. Shared components (buttons, .opt* form fields,
@@ -276,52 +279,35 @@
       Use <em>Upload an External Light Curve</em> above.
     </p>
   </div>
-{% elif not csvs %}
-  <div class="empty-state error">
-    <div class="empty-icon">⚠</div>
-    <h2>No Photometry CSVs Found</h2>
-    <p>
-      No lightcurve CSV files were found for <strong>{{ sel_target }}</strong> on date <strong>{{ sel_date }}</strong>.
-      You must run the photometry pipeline first before attempting a transit fit.
-    </p>
-    <a href="/photometry?inst={{ sel_inst }}&amp;date={{ sel_date }}&amp;target={{ sel_target | urlencode }}" class="btn primary">Go to Photometry Page</a>
-  </div>
 {% else %}
-  <!-- Discovered light curves section -->
-  <div class="phot-section">
-    <h2>Discovered Lightcurves</h2>
-    <p style="font-size: 0.85rem; color: var(--text-dim); margin-bottom: 0.75rem;">
-      Select the lightcurve files to include in the fit:
-    </p>
     {# Build each href as one expression with plain '&'; autoescape emits a
        single '&amp;' (writing '&amp;' here would double-escape to '&amp;amp;'). #}
     {% set base_qs = '/transit-fit?inst=' ~ sel_inst ~ '&date=' ~ sel_date ~ '&target=' ~ (sel_target | urlencode) %}
     {% set site_qs = ('&site=' ~ sel_site if sel_site else '') %}
     {% set telescope_qs = ('&telescope=' ~ sel_telescope if sel_telescope else '') %}
-    {% set mode_qs = ('&mode=' ~ sel_mode if sel_mode else '') %}
-    {% if csv_sites | length > 1 %}
+    {% if csv_sites | length > 1 or sel_site %}
     <div class="site-chips">
       <span class="site-label">Site:</span>
       <a class="site-chip {% if not sel_site %}active{% endif %}"
-         href="{{ base_qs ~ telescope_qs ~ mode_qs }}">all</a>
+         href="{{ base_qs }}">all</a>
       {% for s in csv_sites %}
       <a class="site-chip {% if s == sel_site %}active{% endif %}"
-         href="{{ base_qs ~ '&site=' ~ s ~ telescope_qs ~ mode_qs }}">{{ s }}</a>
+         href="{{ base_qs ~ '&site=' ~ s }}">{{ s }}</a>
       {% endfor %}
     </div>
     {% endif %}
-    {% if csv_telescopes | length > 1 %}
+    {% if csv_telescopes or sel_telescope %}
     <div class="site-chips">
       <span class="site-label">Telescope:</span>
       <a class="site-chip {% if not sel_telescope %}active{% endif %}"
-         href="{{ base_qs ~ site_qs ~ mode_qs }}">all</a>
+         href="{{ base_qs ~ site_qs }}">all</a>
       {% for tel in csv_telescopes %}
       <a class="site-chip {% if tel == sel_telescope %}active{% endif %}"
-         href="{{ base_qs ~ site_qs ~ '&telescope=' ~ tel ~ mode_qs }}">{{ tel }}</a>
+         href="{{ base_qs ~ site_qs ~ '&telescope=' ~ tel }}">{{ tel }}</a>
       {% endfor %}
     </div>
     {% endif %}
-    {% if csv_modes | length > 1 %}
+    {% if csv_modes | length > 1 or sel_mode %}
     <div class="site-chips">
       <span class="site-label">Mode:</span>
       <a class="site-chip {% if not sel_mode %}active{% endif %}"
@@ -332,6 +318,23 @@
       {% endfor %}
     </div>
     {% endif %}
+  {% if not csvs %}
+  <div class="empty-state error">
+    <div class="empty-icon">⚠</div>
+    <h2>No Photometry CSVs Found</h2>
+    <p>
+      No lightcurve CSV files were found for <strong>{{ sel_target }}</strong> on date <strong>{{ sel_date }}</strong>{% if sel_site or sel_telescope or sel_mode %} with the selected filters{% endif %}.
+      {% if sel_site or sel_telescope or sel_mode %}Choose another filter to browse the other lightcurves.{% else %}Run photometry to produce lightcurves for this target.{% endif %}
+    </p>
+    <a href="/photometry?inst={{ sel_inst }}&amp;date={{ sel_date }}&amp;target={{ sel_target | urlencode }}{{ site_qs }}{{ telescope_qs }}" class="btn primary">Go to Photometry Page</a>
+  </div>
+  {% else %}
+  <!-- Discovered light curves section -->
+  <div class="phot-section">
+    <h2>Discovered Lightcurves</h2>
+    <p style="font-size: 0.85rem; color: var(--text-dim); margin-bottom: 0.75rem;">
+      Select the lightcurve files to include in the fit:
+    </p>
     <div style="margin-bottom: 0.5rem; display: flex; gap: 0.5rem;">
       <button class="btn sm" type="button" id="select-all-csvs">Select All</button>
       <button class="btn sm" type="button" id="deselect-all-csvs">Deselect All</button>
@@ -342,11 +345,14 @@
         <div class="lightcurve-card csv-card" data-csv-path="{{ csv.path }}" data-csv-name="{{ csv.name }}" data-tmin="{{ '%.5f' % csv.t_min if csv.t_min is not none else '' }}" data-tmax="{{ '%.5f' % csv.t_max if csv.t_max is not none else '' }}" role="button" tabindex="0">
           <input type="checkbox" class="csv-checkbox" checked style="margin-right: 0.5rem;">
           <span class="lc-name">📄 {{ csv.name }}{% if csv.run_id %} <span style="font-size: 0.8rem; color: var(--text-dim);">({{ csv.run_id }})</span>{% endif %}</span>
+          <span class="lc-date">{{ selection_label(csv.selection) }}</span>
           <span class="lc-date">Created: {{ csv.created_at }}</span>
         </div>
       {% endfor %}
     </div>
   </div>
+
+  {% endif %}
 
   <!-- Results-run selector: pick which stored run's results to view -->
   {% if missing_run %}
@@ -364,13 +370,20 @@
   </div>
   {% endif %}
 
-  <!-- Transit Fit Results Section -->
   {% if outputs and outputs.has_any %}
   {# Result files live under the per-run dir when a run is selected. #}
   {% set file_base = '/api/transit-fit/file/' ~ sel_inst ~ '/' ~ sel_date ~ '/' ~ sel_target ~ ('/run/' ~ sel_run if sel_run else '') %}
   <div class="phot-section">
     <h2>Transit Fit Results{% if sel_run %} <span style="font-size:0.8rem;color:var(--text-dim);font-weight:400;">— {{ sel_run }}</span>{% endif %}</h2>
 
+    <details class="result-collapse">
+      <summary>Photometry used by this fit</summary>
+      {% if outputs.input_selections %}
+      <ul>{% for name, selection in outputs.input_selections.items() %}
+        <li>{{ name }} · {{ selection_label(selection) }}</li>
+      {% endfor %}</ul>
+      {% else %}<p>Selection not recorded</p>{% endif %}
+    </details>
     {% if outputs.health %}
     {% if outputs.health.warnings %}<p><strong>Done with warnings</strong> — {{ outputs.health.warnings | join(', ') }}</p>{% endif %}
     <p>{% for label, value in outputs.health.metrics.items() %}{{ label }}: {{ 'Unknown' if value is none else value | round(6) }}{% if not loop.last %} · {% endif %}{% endfor %}</p>
@@ -474,6 +487,7 @@
   </div>
   {% endif %}
 
+  {% if csvs %}
   <!-- Configure Panel -->
   <div class="phot-section run-panel">
     <h2>Configure &amp; Run Transit Fitting</h2>
@@ -842,6 +856,7 @@
 
     <pre id="run-log"></pre>
   </div>
+  {% endif %}
 {% endif %}
 
 <div id="delete-confirm-overlay">

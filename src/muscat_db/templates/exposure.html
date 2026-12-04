@@ -315,6 +315,7 @@
 
     <section class="exp-section" id="precision-panel">
       <h3>Recommend for precision</h3>
+      <p><a href="/exposure/precision-calibration">Compare predictions with achieved MuSCAT3 precision</a></p>
       <p class="hint">Search exposure time and defocus for one band in the selected readout mode.
         On MuSCAT3 and MuSCAT4, the telescope applies one defocus setting to all four bands.
         Uses the target magnitude and comparison stars above, with archive seeing.
@@ -387,17 +388,17 @@
         </div>
         <div id="results-plot" hidden></div>
         <div id="results-table-view" style="overflow-x:auto;">
-          <table class="results" id="results-table">
+          <table class="th-tips results" id="results-table">
             <thead>
               <tr>
                 <th>Band</th>
-                <th class="src-col">Source</th>
+                <th class="src-col">Source <span class="help-tooltip" title="Star used for this prediction, either the target or a comparison star.">?</span></th>
                 <th>Mag</th>
                 <th id="col-primary">Exp (s)</th>
-                <th>Peak (ADU)</th>
-                <th>Full well</th>
+                <th>Peak (ADU) <span class="help-tooltip" title="Predicted counts in the brightest pixel at the listed exposure time.">?</span></th>
+                <th>Full well <span class="help-tooltip" title="Predicted peak as a percentage of full well, the saturation level for this band and readout mode.">?</span></th>
                 <th>FWHM (")</th>
-                <th>Status</th>
+                <th>Status <span class="help-tooltip" title="Saturation risk from the Full well percentage: safe below 70%, near limit from 70%, saturated at 100% or more.">?</span></th>
               </tr>
             </thead>
             <tbody id="results-body"></tbody>
@@ -1193,7 +1194,7 @@
         '<div class="coeff-toolbar"><button type="button" class="coeff-view-btn active" data-view="table">Table</button>' +
         '<button type="button" class="coeff-view-btn" data-view="plot">Plot</button>' +
         '<select class="coeff-param" aria-label="Plot parameter"><option value="coef">Coefficient</option><option value="fwhm_pix">FWHM (pix)</option></select></div>' +
-        '<div class="coeff-table"><table style="font-size:0.74rem;"><thead><tr><th>Band</th><th>Focus (mm)</th><th>Coef</th><th>FWHM (pix)</th><th>N</th></tr></thead><tbody>';
+        '<div class="coeff-table"><table class="th-tips" style="font-size:0.74rem;"><thead><tr><th>Band</th><th>Focus (mm) <span class="help-tooltip" title="Focus position used to group the calibration frames, in millimetres.">?</span></th><th>Coef <span class="help-tooltip" title="Peak-count calibration at this focus. The coefficient is log10 of the predicted peak ADU for a 60 s exposure at effective magnitude zero.">?</span></th><th>FWHM (pix)</th><th>N</th></tr></thead><tbody>';
       data.coeffs.slice(0, 20).forEach(function (c) {
         t += '<tr><td>' + c.band + '</td><td>' + c.focus_mm + '</td><td>' + Number(c.coef).toFixed(3) + '</td><td>' + Number(c.fwhm_pix).toFixed(2) + '</td><td>' + c.n_frames + '</td></tr>';
       });

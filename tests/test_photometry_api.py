@@ -179,6 +179,16 @@ def test_status_responses_match_contract_without_adding_keys(client, monkeypatch
     api.JobStatus.model_validate(response.json())
 
 
+def test_status_of_a_done_run_carries_its_warnings(client, monkeypatch):
+    # A run reduced without Gaia is done with a warning (#502).
+    body = {"state": "done", "log": "tail", "returncode": 0, "elapsed": 9,
+            "error_desc": "", "warnings": [phot.NO_GAIA_WARNING]}
+    monkeypatch.setattr(phot, "job_status", lambda *a, **k: body)
+    response = client.get("/api/photometry/status", params=DATASET)
+    assert response.status_code == 200
+    assert response.json()["warnings"] == [phot.NO_GAIA_WARNING]
+
+
 def test_direct_json_responses_are_validated(client, monkeypatch):
     monkeypatch.setattr(phot, "job_status", lambda *a, **k: {"state": "typo"})
     with pytest.raises(ValidationError):
@@ -210,6 +220,17 @@ def test_discovery_returns_real_outputs_and_serves_them(client, tmp_path):
     file = client.get(f"/api/photometry/file/muscat4/250512/{filename}")
     assert file.status_code == 200
     assert "BJD_TDB" in file.text
+
+
+def test_outputs_lists_each_telescope_scope_on_a_multisite_night(client, tmp_path):
+    directory = tmp_path / "prose" / "sinistro" / "261003"
+    directory.mkdir(parents=True)
+    for stem in ("elp_tel06", "lsc"):
+        (directory / f"TOI-1000_sinistro_{stem}_ip_261003.csv").write_text("BJD_TDB,Flux\n1,1\n")
+    params = {"inst": "sinistro", "date": "261003", "target": "TOI-1000"}
+    response = client.get("/api/photometry/outputs", params=params)
+    assert response.status_code == 200
+    assert response.json()["scopes"] == [["elp", "1m0-06"], ["lsc", ""]]
 
 
 def test_hidden_outputs_and_runs_are_empty(client, monkeypatch):

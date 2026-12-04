@@ -504,6 +504,23 @@ tr.filter-row th input.invalid { border-color: var(--red); }
   pointer-events: none;
 }
 #status-bar.visible { transform: translateY(0); }
+/* Expired Cloudflare Access session (#510): pinned above the page content,
+   since every request fails until the user reloads. */
+#session-expired {
+  position: fixed; top: 0.75rem; left: 50%;
+  transform: translateX(-50%);
+  max-width: calc(100% - 2rem);
+  display: flex; align-items: center; gap: 0.75rem;
+  padding: 0.5rem 0.75rem 0.5rem 1rem;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--red);
+  border-left-width: 4px;
+  border-radius: 6px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.18);
+  font-size: 0.85rem;
+  z-index: 10000;
+}
 #status-bar .dot {
   width: 8px; height: 8px; border-radius: 50%;
   background: var(--accent2);
@@ -767,6 +784,7 @@ details.adv[open] > summary { color: var(--text); margin-bottom: 0.5rem; }
   padding: 0.3rem 0.9rem; font-size: 0.85rem; cursor: pointer;
   text-decoration: none; font-family: inherit;
 }
+.site-chip.no-run { border-style: dashed; }
 .site-chip.active { border-color: var(--accent); color: var(--accent); }
 
 /* ---------- Result figure grid ---------- */
@@ -2072,4 +2090,22 @@ body.chat-popout #minimize-chat {
     padding-bottom: 0.35rem;
     margin-bottom: 0.2rem;
     border-bottom: 1px solid var(--border);
+}
+
+/* Header help icons in a table.th-tips (inside a scrolling wrapper, which
+   clips the ::after bubble) use one viewport-positioned bubble, #th-tip,
+   placed by base.html, with the same look. */
+table.th-tips.resizable-init thead th:has(.help-tooltip) { white-space: normal; }
+table.th-tips th .help-tooltip::after { display: none; }
+#th-tip {
+    position: fixed; z-index: 1000; max-width: 280px; pointer-events: none;
+    font-size: 0.75rem; font-weight: 400; line-height: 1.45; text-align: left; white-space: pre-line;
+    text-transform: none; letter-spacing: normal; color: var(--text); background: var(--surface2);
+    border: 1px solid var(--border); border-radius: 6px; padding: 0.5rem 0.65rem;
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+}
+
+/* Target page precision section: a setting seen on one night only. */
+#precision-settings-table tr.precision-single td {
+    color: var(--text-dim);
 }

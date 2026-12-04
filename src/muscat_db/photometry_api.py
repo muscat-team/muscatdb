@@ -192,6 +192,8 @@ class JobStatus(ResponseModel):
     returncode: int | None
     elapsed: int
     error_desc: str = ""
+    # Set on a done run, e.g. one reduced without Gaia (#502).
+    warnings: list[str] = []
     run_type: Literal["test", "full"] | None = None
 
 
@@ -289,6 +291,8 @@ class PhotometryOutputs(ResponseModel):
     site: str | None
     telescopes: list[str]
     telescope: str | None
+    # Every (site, telescope) pair with products, unfiltered; "" for a missing token.
+    scopes: list[tuple[str, str]]
     modes: list[str]
     mode: str | None
     ref_header: str | None

@@ -471,6 +471,8 @@ def test_noise_budget_and_flux_cube_download(page, live_server):
         table = page.locator("#noise-budget")
         expect(table).to_contain_text("2.040")
         expect(table).to_contain_text("0.980")
+        page.locator('#noise-budget th .help-tooltip[data-tip^="Achieved point-to-point scatter divided"]').first.hover()
+        expect(page.locator("#th-tip")).to_contain_text("Achieved point-to-point scatter divided")
         link = page.get_by_role("link", name="per-star flux cube (.npz)")
         with page.expect_download() as download:
             link.click()
@@ -611,6 +613,8 @@ def test_rediff_card_test_apply_and_restore(page, rediff_calls):
     expect(page.locator("#rediff-result tr td:nth-child(2)")).to_have_text([
         "default stars (broeg)", "default stars (equal)", "custom stars (equal)"
     ])
+    page.locator('#rediff-result th .help-tooltip[data-tip^="Point-to-point"]').hover()
+    expect(page.locator("#th-tip")).to_contain_text("successive flux differences")
     assert rediff_calls["rediff"][-1]["selections"] == [{"band": "gp", "comparisons": [1, 2], "aperture": 0}]
     page.click("#rediff-apply-btn")  # unchanged defaults cannot be applied accidentally
     expect(page.locator("#message-modal")).to_contain_text("Change the comparison stars")
@@ -667,3 +671,17 @@ def test_rediff_card_is_hidden_without_a_flux_cube(page):
     page.goto(URL)
     page.wait_for_load_state("networkidle")
     expect(page.locator("#rediff-section")).to_have_count(0)
+
+
+def test_run_reduced_without_gaia_shows_a_warning(page):
+    # A done run that lost Gaia is flagged under the run status (#502).
+    from muscat_db import photometry
+    page.route('**/api/photometry/status?*', lambda r: r.fulfill(json={
+        'state': 'done', 'returncode': 0, 'elapsed': 10, 'log': 'photometry SUCCEEDED',
+        'error_desc': '', 'warnings': [photometry.NO_GAIA_WARNING],
+    }))
+    page.goto(URL)
+    status = page.locator('#run-status')
+    expect(status).to_contain_text('Done with warnings')
+    expect(status).to_contain_text('Reduced without Gaia')
+    expect(status.locator('.error-desc')).to_have_count(0)

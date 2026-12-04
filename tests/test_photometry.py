@@ -1859,6 +1859,161 @@ class TestFinalizeGrace:
             self._clear_jobs()
 
 
+# Line prose2 logs when it reaches no Gaia service and has no cached catalog.
+NO_GAIA_LINE = (
+    "2026-11-25 23:31:16 - WARNING: Gaia query unavailable (GaiaCatalog) and no "
+    "cache; using FWHM-only geometry\n"
+)
+SUCCESS_LINE = "2026-11-25 23:34:03 - INFO: photometry SUCCEEDED: 4/4 bands (1796s elapsed)\n"
+
+
+class TestReducedWithoutGaia:
+    """A run that lost Gaia still logs SUCCEEDED; it stays done but carries a
+    warning instead of reading as a normal success (#502)."""
+
+    def _finished_job(self, monkeypatch, tmp_path, log_text):
+        monkeypatch.setattr(phot, "_FINALIZE_GRACE_S", 0)
+        monkeypatch.setattr(phot, "_FINALIZE_GRACE_TERMINAL_S", 0)
+        _job, proc, log = TestFinalizeGrace._make_job(self, monkeypatch, tmp_path)
+        with open(log, "a") as f:
+            f.write(log_text)
+        proc._rc = 0
+        os.utime(log, (1.0, 1.0))  # quiescent: the job is terminal
+        return log
+
+    _clear_jobs = staticmethod(TestFinalizeGrace._clear_jobs)
+
+    def _sync(self, monkeypatch, db_rows=()):
+        saved: list[dict] = []
+        monkeypatch.setattr("muscat_db.database.get_persisted_jobs", lambda: list(db_rows))
+        monkeypatch.setattr("muscat_db.database.save_job", lambda **kw: saved.append(kw))
+        monkeypatch.setattr("muscat_db.database.refresh_target_status", lambda *a: None)
+        phot.sync_jobs()
+        return [s for s in saved if s.get("target") == TARGET]
+
+    def test_done_run_without_gaia_is_saved_with_the_warning(self, monkeypatch, tmp_path):
+        self._finished_job(monkeypatch, tmp_path, NO_GAIA_LINE + "INFO: more\n" * 2000 + SUCCESS_LINE)
+        try:
+            saves = self._sync(monkeypatch)
+            assert saves[-1]["state"] == "done"
+            assert saves[-1]["error_desc"] == phot.NO_GAIA_WARNING
+        finally:
+            self._clear_jobs()
+
+    def test_multiline_gaia_error_keeps_the_warning(self, monkeypatch, tmp_path):
+        # prose2 logs the service exception inside the line, and its text can
+        # contain newlines, which split the line before the no-cache suffix.
+        multiline = (
+            "2026-11-25 23:31:16 - WARNING: Gaia query unavailable (Error 500:\n"
+            "<p>The Gaia Science Archive is temporarily unavailable.</p>) and no "
+            "cache; using FWHM-only geometry\n"
+        )
+        self._finished_job(monkeypatch, tmp_path, multiline + SUCCESS_LINE)
+        try:
+            saves = self._sync(monkeypatch)
+            assert saves[-1]["state"] == "done"
+            assert saves[-1]["error_desc"] == phot.NO_GAIA_WARNING
+        finally:
+            self._clear_jobs()
+
+    def test_run_with_cached_gaia_has_no_warning(self, monkeypatch, tmp_path):
+        cached = (
+            "WARNING: Gaia query unavailable (GaiaCatalog); using cached result "
+            "/cache/gaia.parquet\n"
+        )
+        self._finished_job(monkeypatch, tmp_path, cached + SUCCESS_LINE)
+        try:
+            saves = self._sync(monkeypatch)
+            assert saves[-1]["state"] == "done"
+            assert saves[-1]["error_desc"] == ""
+        finally:
+            self._clear_jobs()
+
+    def test_clean_run_has_no_warning(self, monkeypatch, tmp_path):
+        # Gaia answered or the cache hit silently: no Gaia line in the log at all.
+        self._finished_job(monkeypatch, tmp_path, "INFO: reference frame chosen\n" + SUCCESS_LINE)
+        try:
+            saves = self._sync(monkeypatch)
+            assert saves[-1]["state"] == "done"
+            assert saves[-1]["error_desc"] == ""
+        finally:
+            self._clear_jobs()
+
+    def test_rerun_with_gaia_clears_an_earlier_warning(self, monkeypatch, tmp_path):
+        # The rerun's own row still carries the earlier run's warning.
+        self._finished_job(monkeypatch, tmp_path, SUCCESS_LINE)
+        earlier = dict(
+            key=f"photometry:{INST}/{DATE}/{TARGET}", type="photometry", inst=INST,
+            date=DATE, target=TARGET, state="running", returncode=None, elapsed=10,
+            started_at=1.0, error_desc=phot.NO_GAIA_WARNING, run_type="full", params="",
+        )
+        try:
+            saves = self._sync(monkeypatch, [earlier])
+            assert saves[-1]["state"] == "done"
+            assert saves[-1]["error_desc"] == ""
+        finally:
+            self._clear_jobs()
+
+    def test_status_of_a_finished_run_reports_the_warning(self, monkeypatch, tmp_path):
+        self._finished_job(monkeypatch, tmp_path, NO_GAIA_LINE + SUCCESS_LINE)
+        try:
+            s = phot.job_status(INST, DATE, TARGET)
+            assert s["state"] == "done"
+            assert s["warnings"] == [phot.NO_GAIA_WARNING]
+            assert s["error_desc"] == ""
+        finally:
+            self._clear_jobs()
+
+    def test_status_of_a_persisted_run_reports_the_warning(self, monkeypatch, tmp_path):
+        self._clear_jobs()
+        rdir = tmp_path / INST / DATE
+        rdir.mkdir(parents=True)
+        phot._run_log_path(rdir, INST, DATE, TARGET).write_text(NO_GAIA_LINE + SUCCESS_LINE)
+        monkeypatch.setattr(phot, "results_dir", lambda inst, date: rdir)
+        row = dict(
+            key=f"photometry:{INST}/{DATE}/{TARGET}", type="photometry", inst=INST,
+            date=DATE, target=TARGET, state="done", returncode=0, elapsed=10,
+            started_at=1.0, error_desc=phot.NO_GAIA_WARNING, run_type="full", params="",
+        )
+        monkeypatch.setattr("muscat_db.database.get_persisted_jobs", lambda: [row])
+        s = phot.job_status(INST, DATE, TARGET)
+        assert s["state"] == "done"
+        assert s["warnings"] == [phot.NO_GAIA_WARNING]
+        assert s["error_desc"] == ""
+
+    def test_lost_parent_success_keeps_the_warning(self, monkeypatch, tmp_path):
+        self._clear_jobs()
+        rdir = tmp_path / INST / DATE
+        rdir.mkdir(parents=True)
+        phot._run_log_path(rdir, INST, DATE, TARGET).write_text(NO_GAIA_LINE + SUCCESS_LINE)
+        monkeypatch.setattr(phot, "results_dir", lambda inst, date: rdir)
+        row = dict(
+            key=f"photometry:{INST}/{DATE}/{TARGET}", type="photometry", inst=INST,
+            date=DATE, target=TARGET, state="running", returncode=None, elapsed=10,
+            started_at=1.0, error_desc="", run_type="full", params="",
+        )
+        saves = self._sync(monkeypatch, [row])
+        assert saves[-1]["state"] == "done"
+        assert saves[-1]["error_desc"] == phot.NO_GAIA_WARNING
+
+    def test_lost_parent_clean_success_has_no_warning(self, monkeypatch, tmp_path):
+        # Any error_desc on a done row is shown as a warning, so this save must
+        # store nothing for a clean run.
+        self._clear_jobs()
+        rdir = tmp_path / INST / DATE
+        rdir.mkdir(parents=True)
+        phot._run_log_path(rdir, INST, DATE, TARGET).write_text(SUCCESS_LINE)
+        monkeypatch.setattr(phot, "results_dir", lambda inst, date: rdir)
+        row = dict(
+            key=f"photometry:{INST}/{DATE}/{TARGET}", type="photometry", inst=INST,
+            date=DATE, target=TARGET, state="running", returncode=None, elapsed=10,
+            started_at=1.0, error_desc="", run_type="full", params="",
+        )
+        saves = self._sync(monkeypatch, [row])
+        assert saves[-1]["state"] == "done"
+        assert saves[-1]["error_desc"] == ""
+
+
 # ── routes (FastAPI TestClient) ──────────────────────────────────────────────
 
 class TestRoutes:
@@ -3452,6 +3607,133 @@ class TestRoutes:
         assert _normalize_target_name("TOI5012.01(TIC245728942.01)") == "TOI5012"
         assert _normalize_target_name("TIC 245728942.01 (TOI 5012.01)") == "TOI5012"
         assert _normalize_target_name("TIC245728942(WASP-999)") == "TIC245728942"
+
+
+class TestLaunchBands:
+    """A launch requests only bands with frames, because prose2 >= 3.10 counts
+    a requested band with no frames as failed and ends in PARTIAL FAILURE (#513)."""
+
+    @pytest.fixture
+    def client(self, prose_dir, tmp_path, monkeypatch):
+        from fastapi.testclient import TestClient
+        monkeypatch.setenv("MUSCAT_DB_PATH", str(tmp_path / "muscat.db"))
+        from muscat_db.web import app
+        with TestClient(app) as c:
+            yield c
+
+    @staticmethod
+    def _frames(tmp_path, inst, date, target, rows):
+        """Insert frames from ``(filename, filter)`` or ``(filename, filter, read_mode)`` rows."""
+        import sqlite3
+        with sqlite3.connect(tmp_path / "muscat.db") as conn:
+            conn.executemany(
+                "INSERT INTO frames (instrument, obsdate, ccd, filename, object, filter, read_mode) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                [(inst, date, 0, row[0], target, row[1], row[2] if len(row) > 2 else None) for row in rows],
+            )
+
+    def _two_elp_telescopes(self, tmp_path):
+        # Two telescopes at one site on one night, each in its own filter.
+        self._frames(tmp_path, "sinistro", "250710", "HIP67522", [
+            ("elp1m008-fa05-20250710-0010-e91", "zs"),
+            ("elp1m006-fa03-20250710-0011-e91", "gp"),
+        ])
+
+    def _command(self, client, inst, date, target, options):
+        r = client.post("/api/photometry/command", json={
+            "inst": inst, "date": date, "target": target, "test_run": False, "options": options,
+        })
+        assert r.status_code == 200
+        return r.json()
+
+    @staticmethod
+    def _bands(command):
+        import shlex
+        args = shlex.split(command)
+        i = args.index("--bands") + 1
+        bands = []
+        while i < len(args) and not args[i].startswith("--"):
+            bands.append(args[i])
+            i += 1
+        return bands
+
+    def test_default_bands_follow_the_chosen_telescope(self, client, tmp_path):
+        self._two_elp_telescopes(tmp_path)
+        body = self._command(client, "sinistro", "250710", "HIP67522", {"site": "elp", "telescope": "1m0-08"})
+        assert body["error"] is None
+        assert self._bands(body["command"]) == ["zs"]
+
+    def test_requested_band_without_frames_is_dropped(self, client, tmp_path):
+        self._two_elp_telescopes(tmp_path)
+        body = self._command(client, "sinistro", "250710", "HIP67522",
+                             {"bands": ["gp", "zs"], "site": "elp", "telescope": "1m0-08"})
+        assert body["error"] is None
+        assert self._bands(body["command"]) == ["zs"]
+
+    def test_refused_when_no_requested_band_has_frames(self, client, tmp_path):
+        self._two_elp_telescopes(tmp_path)
+        body = self._command(client, "sinistro", "250710", "HIP67522",
+                             {"bands": ["gp"], "site": "elp", "telescope": "1m0-08"})
+        assert "no frames in gp" in body["error"]
+        assert "observed bands: zs" in body["error"]
+
+    def test_launch_is_refused_before_anything_starts(self, client, tmp_path):
+        self._two_elp_telescopes(tmp_path)
+        result = phot.start_run("sinistro", "250710", "HIP67522",
+                                {"bands": ["gp", "rp"], "site": "elp", "telescope": "1m0-08"})
+        assert result["ok"] is False
+        assert "no frames in gp, rp" in result["error"]
+
+    def test_bands_follow_the_chosen_read_mode(self, client, tmp_path):
+        # prose2 keeps only the chosen --mode's frames, so the other mode's filter has none.
+        self._frames(tmp_path, "sinistro", "250710", "HIP67522", [
+            ("elp1m008-fa05-20250710-0010-e91", "gp", "full_frame"),
+            ("elp1m008-fa05-20250710-0011-e91", "zs", "central_2k_2x2"),
+        ])
+        body = self._command(client, "sinistro", "250710", "HIP67522",
+                             {"site": "elp", "telescope": "1m0-08", "mode": "full_frame"})
+        assert body["error"] is None
+        assert self._bands(body["command"]) == ["gp"]
+
+    def test_selection_without_frames_is_refused(self, client, tmp_path):
+        # The obslog knows the night, so an empty selection is an error, not a fallback.
+        self._two_elp_telescopes(tmp_path)
+        options = {"site": "elp", "telescope": "1m0-05"}
+        body = self._command(client, "sinistro", "250710", "HIP67522", options)
+        assert body["error"] == "no frames for HIP67522 on 250710 with elp 1m0-05"
+        result = phot.start_run("sinistro", "250710", "HIP67522", options)
+        assert result == {"ok": False, "error": "no frames for HIP67522 on 250710 with elp 1m0-05"}
+
+    def test_frames_of_denied_proposals_do_not_count(self, client, tmp_path):
+        import sqlite3
+        self._frames(tmp_path, INST, DATE, TARGET, [("a.fits", "g"), ("b.fits", "z_s")])
+        with sqlite3.connect(tmp_path / "muscat.db") as conn:
+            conn.execute("UPDATE frames SET proposal_id = 'SECRET-1' WHERE filename = 'b.fits'")
+        assert phot.observed_bands(INST, DATE, TARGET) == ["gp", "zs"]
+        assert phot.observed_bands(INST, DATE, TARGET, denied=frozenset({"SECRET-1"})) == ["gp"]
+
+    def test_requested_aliases_become_the_observed_band(self, client, tmp_path):
+        # FILTER gp frames resolve to gp in prose2, so a requested g must not reach the command as g.
+        self._frames(tmp_path, INST, DATE, TARGET, [("a.fits", "gp"), ("b.fits", "rp")])
+        body = self._command(client, INST, DATE, TARGET, {"bands": ["g"]})
+        assert body["error"] is None
+        assert self._bands(body["command"]) == ["gp"]
+        body = self._command(client, INST, DATE, TARGET, {"bands": ["g", "gp", "r"], "ref_band": "g"})
+        assert body["error"] is None
+        assert self._bands(body["command"]) == ["gp", "rp"]
+        assert "--ref_band gp" in body["command"]
+
+    def test_muscat_night_without_one_camera(self, client, tmp_path):
+        self._frames(tmp_path, INST, DATE, TARGET, [("a.fits", "g"), ("b.fits", "r"), ("c.fits", "i")])
+        body = self._command(client, INST, DATE, TARGET, {})
+        assert body["error"] is None
+        assert self._bands(body["command"]) == ["gp", "rp", "ip"]
+
+    def test_night_without_obslog_filters_keeps_the_defaults(self, client, tmp_path):
+        self._frames(tmp_path, INST, DATE, TARGET, [("a.fits", None)])
+        body = self._command(client, INST, DATE, TARGET, {})
+        assert body["error"] is None
+        assert self._bands(body["command"]) == ["gp", "rp", "ip", "zs"]
 
 
 class TestTransitFitJobs:

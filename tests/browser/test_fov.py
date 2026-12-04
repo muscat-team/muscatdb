@@ -71,6 +71,8 @@ def test_optimize_shows_the_pointing_comparisons_and_overlays(page, gaia):
     expect(page.locator("#r-n")).to_have_text(str(n))
     expect(page.locator("#r-tg")).to_have_text("9.60")
     expect(page.locator("#fov-comps-body tr")).to_have_count(n)
+    page.locator('#fov-comps-section th .help-tooltip[data-tip^="Comparison minus target"]').first.hover()
+    expect(page.locator("#th-tip")).to_contain_text("Comparison minus target")
 
     plotted = page.evaluate("A.__calls.filter(c => c.fn === 'catalog.addSources').map(c => c.n)")
     assert plotted[:2] == [1, n]  # the target, then the comparisons

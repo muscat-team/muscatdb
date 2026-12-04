@@ -71,3 +71,67 @@ def test_divergent_fit_on_jobs_chip_and_results(page, live_server):
     finally:
         (parent / FIT_RUN_ID / "timer-fit.log").unlink(missing_ok=True)
         shutil.rmtree(parent / "divergent")
+
+
+@pytest.fixture
+def multisite_fit_night(live_server):
+    from tests.browser.seed import LIGHTCURVE
+
+    csv_dir = live_server.root / 'prose/sinistro/261003'
+    csv_dir.mkdir(parents=True, exist_ok=True)
+    run_dir = live_server.root / 'timer/sinistro/261003/TOI-1000'
+    for unit in ('06', '08'):
+        (csv_dir / f'TOI-1000_sinistro_elp_tel{unit}_ip_261003.csv').write_text(LIGHTCURVE)
+        run_id = f'tel{unit}-default'
+        dest = run_dir / run_id
+        shutil.copytree(live_server.root / 'timer/muscat3/261001/TOI-1000' / FIT_RUN_ID, dest)
+        (dest / 'meta.yaml').write_text(yaml.safe_dump({
+            'run_id': run_id, 'run_name': 'default', 'site': 'elp', 'telescope': f'1m0-{unit}'
+        }))
+    yield '/transit-fit?inst=sinistro&date=261003&target=TOI-1000'
+    shutil.rmtree(run_dir)
+    for path in csv_dir.glob('TOI-1000_sinistro_elp_tel*_ip_261003.csv'):
+        path.unlink()
+
+
+@pytest.mark.parametrize(('unit', 'other'), [('06', '08'), ('08', '06')])
+def test_stale_fit_link_selects_requested_results_and_lightcurve(page, multisite_fit_night, unit, other):
+    page.goto(f'{multisite_fit_night}&run=tel{unit}-default&telescope=1m0-{other}')
+    expect(page.get_by_role('heading', name=f'Transit Fit Results — tel{unit}-default')).to_be_visible()
+    expect(page.locator('.csv-card')).to_have_count(1)
+    expect(page.locator('.csv-card')).to_contain_text(f'tel{unit}_ip')
+    page.get_by_role('link', name=f'1m0-{other}', exact=True).click()
+    assert 'run=' not in page.url
+    expect(page.locator('.csv-card')).to_contain_text(f'tel{other}_ip')
+
+
+def test_fit_chips_survive_empty_selection_and_restore_joint_fit(page, multisite_fit_night):
+    page.goto(multisite_fit_night)
+    expect(page.locator('.csv-card')).to_have_count(2)
+    page.get_by_role('link', name='1m0-05', exact=True).click()
+    expect(page.locator('.csv-card')).to_have_count(0)
+    expect(page.get_by_role('heading', name='No Photometry CSVs Found')).to_be_visible()
+    page.locator('.site-chips').filter(has_text='Telescope:').get_by_role('link', name='all').click()
+    expect(page.locator('.csv-card')).to_have_count(2)
+
+
+def test_joint_fit_link_clears_stale_telescope(page, live_server, multisite_fit_night):
+    parent = live_server.root / 'timer/sinistro/261003/TOI-1000'
+    joint = parent / 'combined'
+    shutil.copytree(parent / 'tel06-default', joint)
+    (joint / 'meta.yaml').write_text(yaml.safe_dump({
+        'run_id': 'combined', 'run_name': 'combined', 'site': 'elp', 'telescope': 'mixed',
+    }))
+    page.goto(f'{multisite_fit_night}&run=combined&telescope=1m0-08')
+    expect(page.get_by_role('heading', name='Transit Fit Results — combined')).to_be_visible()
+    expect(page.locator('.csv-card')).to_have_count(2)
+    expect(page.get_by_role('link', name='mixed', exact=True)).to_have_count(0)
+
+
+def test_saved_fit_survives_missing_input_curve(page, live_server, multisite_fit_night):
+    csv_dir = live_server.root / 'prose/sinistro/261003'
+    (csv_dir / 'TOI-1000_sinistro_elp_tel06_ip_261003.csv').unlink()
+    page.goto(f'{multisite_fit_night}&run=tel06-default')
+    expect(page.get_by_role('heading', name='No Photometry CSVs Found')).to_be_visible()
+    expect(page.get_by_role('heading', name='Transit Fit Results — tel06-default')).to_be_visible()
+    expect(page.locator('.run-panel')).to_have_count(0)
