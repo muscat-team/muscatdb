@@ -43,6 +43,7 @@ import sqlite3
 import subprocess
 import threading
 import time
+from functools import lru_cache
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -2851,32 +2852,29 @@ NO_GAIA_WARNING = (
 )
 
 
-def _done_warning(path: Path | None) -> str:
-    """The warning to store on a done job, or "" when its log shows none.
+@lru_cache(maxsize=2048)
+def _scan_done_warning(path: Path, mtime_ns: int, size: int) -> str:
+    # Include the file revision in the cache key so a rerun reads its own log.
+    with path.open(errors="replace") as log:
+        return NO_GAIA_WARNING if any(_NO_GAIA_MARKER in line for line in log) else ""
 
-    Reads the whole log, not its tail, because the line comes early in the run.
-    """
-    if path is None:
-        return ""
-    try:
-        with open(path, errors="replace") as log:
-            for line in log:
-                if _NO_GAIA_MARKER in line:
-                    return NO_GAIA_WARNING
-    except OSError:
-        pass
+
+def _done_warning(path: Path | None) -> str:
+    """Check the whole log because the aperture warning comes early in the run."""
+    if path is not None:
+        try:
+            stat = path.stat()
+            return _scan_done_warning(path, stat.st_mtime_ns, stat.st_size)
+        except OSError:
+            pass
     return ""
 
 
-def _status_warnings(state: str, error_desc: str) -> tuple[list[str], str]:
-    """Split a done job's stored warning out of ``error_desc`` for display.
-
-    Any non-empty ``error_desc`` on a done row is shown as a warning, so the
-    two ``done`` saves in :func:`sync_jobs` (which store ``_done_warning``) must
-    stay its only writers for done photometry rows.
-    """
-    if state == "done" and error_desc:
-        return [error_desc], ""
+def _status_warnings(state: str, error_desc: str, path: Path | None = None) -> tuple[list[str], str]:
+    """Read the log for historical completions that predate stored warnings."""
+    if state == "done":
+        warning = error_desc or _done_warning(path)
+        return [warning] if warning else [], ""
     return [], error_desc
 
 
@@ -3005,7 +3003,7 @@ def _persisted_status(inst: str, date: str, target: str, run_id: str = "") -> di
                 error_desc = _get_error_desc(lp, entry.get("returncode"))
             elif state == "cancelled" and not error_desc:
                 error_desc = "Cancelled by user"
-            warnings, error_desc = _status_warnings(state, error_desc)
+            warnings, error_desc = _status_warnings(state, error_desc, lp)
             return {
                 "state": state,
                 "returncode": entry.get("returncode"),

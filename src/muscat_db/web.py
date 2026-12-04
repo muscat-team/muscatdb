@@ -8483,12 +8483,14 @@ def _all_job_rows() -> list[dict]:
 
 def _job_warnings(row):
     """Warnings for a done job: fit-health warnings for transit and TTV fits,
-    the stored warning for photometry (#502)."""
+    the aperture warning for photometry (#502)."""
     kind = row.get("type")
     if row.get("state") != "done":
         return []
     if kind == "photometry":
-        return phot._status_warnings("done", row.get("error_desc") or "")[0]
+        stored = row.get("error_desc") or ""
+        path = None if stored else phot.log_path(row["inst"], row["date"], row["target"], row.get("run_id") or "")
+        return phot._status_warnings("done", stored, path)[0]
     if kind not in ("transit_fit", "ttv_fit"):
         return []
     params = fit_params(row)
@@ -8524,6 +8526,7 @@ def jobs_page():
         if s in counts:
             counts[s] += 1
 
+    counts["warnings"] = sum(bool(j["warnings"]) for j in all_jobs)
     return _render("jobs.html", jobs=all_jobs, counts=counts, is_admin=is_admin)
 
 
