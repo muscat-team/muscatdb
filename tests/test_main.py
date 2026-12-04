@@ -179,6 +179,19 @@ class TestInstruments:
         assert "PROPID" not in inst.keys
         assert "PROPID" not in inst.csv_header.split(",")
 
+    @pytest.mark.parametrize("inst_name", ["muscat3", "muscat4", "sinistro", "sbig", "qhy600"])
+    def test_lco_instrument_captures_reqnum(self, inst_name):
+        """REQNUM (issue #521) is the LCO observation request a frame belongs to."""
+        inst = INSTRUMENTS[inst_name]
+        assert "REQNUM" in inst.keys
+        assert "REQNUM" in inst.csv_header.split(",")
+
+    @pytest.mark.parametrize("inst_name", ["muscat", "muscat2"])
+    def test_non_lco_instrument_has_no_reqnum(self, inst_name):
+        inst = INSTRUMENTS[inst_name]
+        assert "REQNUM" not in inst.keys
+        assert "REQNUM" not in inst.csv_header.split(",")
+
 
 # ── Tests: scanner ───────────────────────────────────────────────────────────
 
@@ -841,6 +854,27 @@ class TestScanner:
         with open(csv_path) as f:
             rows = list(csv.DictReader(f))
         assert rows[0]["PROPID"] == "KEY2026B-001"
+
+    def test_scan_date_captures_reqnum_for_lco_instrument(self, tmp_obslog, tmp_data):
+        """Issue #521: REQNUM is written to the obslog CSV so the photometry
+        page can link each LCO request."""
+        from muscat_db.scanner import scan_date
+        obsdate = "260101"
+        ddir = f"{tmp_data}/sinistro/{obsdate}"
+        os.makedirs(ddir, exist_ok=True)
+        _make_fits(f"{ddir}/tfn1m001-fa11-{obsdate}-0001-e91.fits", {
+            "OBJECT": "TOI-1", "MJD-OBS": 60000.0, "UTSTART": "00:00:00",
+            "EXPTIME": 5.0, "CONFMODE": "high", "FILTER": "zs",
+            "RA": "00:00:00", "DEC": "+00:00:00", "AIRMASS": 1.2,
+            "FOCPOSN": 0.0, "PROPID": "KEY2026B-001", "REQNUM": 4236675,
+        })
+
+        scan_date("sinistro", obsdate, max_workers=1)
+
+        csv_path = f"{tmp_obslog}/sinistro/{obsdate}/obslog-sinistro-{obsdate}-ccd0.csv"
+        with open(csv_path) as f:
+            rows = list(csv.DictReader(f))
+        assert rows[0]["REQNUM"] == "4236675"
 
     def test_scan_date_muscat_has_no_propid_column(self, tmp_obslog, tmp_data):
         """muscat/muscat2 are not LCO data and carry no PROPID card."""
@@ -1588,6 +1622,105 @@ class TestDatabase:
         assert "proposal_id" in summary_cols
         assert default_value == ""
         assert {"restricted_proposals", "user_proposal_access"} <= tables
+
+    def test_migration_adds_request_id_to_a_pre_existing_database(self):
+        """Issue #521: an existing muscat.db gets frames.request_id, NULL by default."""
+        from muscat_db.database import _apply_schema
+
+        conn = sqlite3.connect(":memory:")
+        conn.executescript("""
+            CREATE TABLE frames (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, instrument TEXT, obsdate TEXT,
+                ccd INTEGER, filename TEXT, object TEXT, jd_start REAL, ut_start TEXT,
+                exptime REAL, read_mode TEXT, filter TEXT, ra TEXT, declination TEXT,
+                airmass REAL, focus REAL, pa REAL
+            );
+            CREATE TABLE summaries (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, instrument TEXT, obsdate TEXT,
+                ccd INTEGER, object TEXT, exptime REAL, read_mode TEXT, telescope TEXT,
+                frame_start TEXT, frame_end TEXT, ut_start TEXT, ut_end TEXT,
+                nframes INTEGER, filter TEXT, ra TEXT, declination TEXT,
+                airmass_min REAL, airmass_max REAL
+            );
+        """)
+
+        _apply_schema(conn)
+        _apply_schema(conn)
+
+        frame_cols = {r[1] for r in conn.execute("PRAGMA table_info(frames)").fetchall()}
+        conn.execute("INSERT INTO frames (instrument, obsdate, ccd) VALUES ('muscat3', '260101', 0)")
+        default_value = conn.execute("SELECT request_id FROM frames").fetchone()[0]
+        conn.close()
+
+        assert "request_id" in frame_cols
+        assert default_value is None
+
+    def test_ingest_date_parses_reqnum(self, tmp_obslog):
+        """Issue #521: a numeric REQNUM becomes frames.request_id; a blank,
+        UNSPECIFIED or non-positive value becomes NULL, and a CSV written
+        before REQNUM was captured still ingests."""
+        from muscat_db.database import get_conn, ingest_date
+        obsdate = "260201"
+        base = {"OBJECT": "TOI-6109", "JD-STRT": "60001.5", "UT-STRT": "12:00:00",
+                "EXPTIME (s)": "15", "READ_MODE": "fast", "FILTER": "gp",
+                "RA": "06:30:00", "DEC": "+29:40:00", "AIRMASS": "1.05",
+                "FOCUS (mm)": "0.123", "PROPID": "KEY2026B-001"}
+        reqnums = ["4236675", "UNSPECIFIED", "", "0", "-5", "abc"]
+        _make_csv(
+            f"{tmp_obslog}/muscat3/{obsdate}/obslog-muscat3-{obsdate}-ccd0.csv",
+            [*base, "FRAME", "REQNUM"],
+            [{**base, "FRAME": f"f{i}", "REQNUM": r} for i, r in enumerate(reqnums)],
+        )
+        _make_csv(
+            f"{tmp_obslog}/muscat3/{obsdate}/obslog-muscat3-{obsdate}-ccd1.csv",
+            [*base, "FRAME"],
+            [{**base, "FRAME": "old"}],
+        )
+        with tempfile.NamedTemporaryFile(suffix=".db", delete=False) as f:
+            db_path = f.name
+        try:
+            ingest_date(db_path, "muscat3", obsdate)
+            with get_conn(db_path) as conn:
+                got = dict(conn.execute(
+                    "SELECT filename, request_id FROM frames WHERE obsdate = ?", (obsdate,),
+                ).fetchall())
+        finally:
+            os.unlink(db_path)
+        assert got == {"f0": 4236675, "f1": None, "f2": None, "f3": None,
+                       "f4": None, "f5": None, "old": None}
+
+    def test_get_lco_request_ids_orders_by_first_frame(self):
+        """Issue #521: distinct requests for one target/night, earliest first,
+        skipping NULLs, other targets and denied proposals."""
+        from muscat_db.database import SCHEMA, get_lco_request_ids
+
+        with tempfile.NamedTemporaryFile(suffix=".db", delete=False) as f:
+            db_path = f.name
+        try:
+            conn = sqlite3.connect(db_path)
+            conn.executescript(SCHEMA)
+            conn.executemany(
+                "INSERT INTO frames (instrument, obsdate, ccd, filename, object, jd_start,"
+                " proposal_id, request_id) VALUES ('muscat3', '261201', ?, ?, ?, ?, ?, ?)",
+                [
+                    (0, "a", "TOI-6109", 3.0, "P1", 200),
+                    (1, "b", "TOI-6109", 3.0, "P1", 200),
+                    (0, "c", "TOI-6109", 1.0, "P1", 100),
+                    (0, "d", "TOI-6109", 2.0, "P1", None),
+                    (0, "e", "TOI-6109", 4.0, "SECRET", 300),
+                    (0, "f", "TOI-1", 0.5, "P1", 999),
+                ],
+            )
+            conn.commit()
+            conn.close()
+
+            assert get_lco_request_ids(db_path, "muscat3", "261201", "TOI-6109") == [100, 200, 300]
+            assert get_lco_request_ids(
+                db_path, "muscat3", "261201", "TOI-6109", denied=frozenset({"SECRET"}),
+            ) == [100, 200]
+            assert get_lco_request_ids(db_path, "muscat3", "261202", "TOI-6109") == []
+        finally:
+            os.unlink(db_path)
 
     def test_ingest_date_replaces_existing_date_and_refreshes_targets(self, tmp_obslog):
         from muscat_db.database import build_db, ingest_date

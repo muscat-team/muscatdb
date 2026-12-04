@@ -191,6 +191,7 @@ from muscat_db.database import (
     get_dates as _get_dates,
     get_frames as _get_frames,
     get_target_frames as _get_target_frames,
+    get_lco_request_ids as _get_lco_request_ids,
     get_frame_objects as _get_frame_objects,
     get_observed_pointing as _get_observed_pointing,
     get_exposure_log_for_objects as _get_exposure_log_for_objects,
@@ -2938,6 +2939,7 @@ def photometry_page(inst: str = "", date: str = "", target: str = "", site: str 
     is_narrowband = False
     available_bands: list[str] = []
     jd_range: dict[str, float] | None = None
+    lco_request_ids: list[int] = []
     if inst and date and target and _night_visibility(denied).hidden(inst, date, target):
         # Issue #144: render exactly what a never-observed name gets -- no
         # runs, no products, no obslog metadata.
@@ -3033,6 +3035,7 @@ def photometry_page(inst: str = "", date: str = "", target: str = "", site: str 
             outputs = phot.list_outputs(inst, date, target, site=site or None, telescope=telescope or None, mode=mode or None)
         command = phot.command_str(inst, date, target, test_run=False)
         raw_missing = not phot.raw_data_dir(inst, date).is_dir()
+        lco_request_ids = _get_lco_request_ids(db, inst, date, target, denied=denied)
 
         try:
             with get_conn(db) as conn:
@@ -3169,6 +3172,7 @@ def photometry_page(inst: str = "", date: str = "", target: str = "", site: str 
         nan_imputation_methods=phot.NAN_IMPUTATION_METHODS,
         wiki_url=_wiki_url(inst, target),
         obs_type=obs_type,
+        lco_request_ids=lco_request_ids,
         is_narrowband=is_narrowband,
         available_bands=available_bands,
         available_sites=available_sites,
