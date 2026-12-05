@@ -1179,23 +1179,31 @@ recorded SHA-256 values (`muscat_db/prose_config.py` and `engines.toml`) togethe
 Never regenerate the production snapshot automatically at launch or by following
 live symlinks.
 
-### Prose2 3.10.0 candidate (2026-11-26)
+### Prose2 3.10.0 production rollout (2026-12-04)
 
-The candidate environment `prose-prod-3.10.0` was provisioned and verified on
-ut2 from the owner tag and commit listed above. It loaded the frozen configuration
-read-only with 102 telescope aliases and passed `pip check`. Compared with the
-3.9.0 record, the explicit conda packages are identical and the pip freeze
-differs only in the prose commit. Keep `prose-prod-8598ad47` for rollback.
-The frozen telescope configuration carries forward the 3.9.0 definitions with
-updated release provenance. Its SHA-256 is
+Release `ddb31c3` activated `prose-prod-3.10.0` on the production web host
+(ut2, port 8001) and all five photometry workers (ut3–ut7). All six hosts
+verified the pinned `jpdeleon/prose2` commit
+`d1ee10bc58de2d14d0812c350d9ee421f8565b9c` and the read-only telescope
+configuration with 102 aliases. Keep the previous 3.9.0 environment,
+`prose-prod-8598ad47`, for rollback.
+
+The environment was provisioned on ut2 on 2026-11-26 and passed `pip check`.
+Compared with 3.9.0, the explicit conda packages are identical and the pip
+freeze differs only in the prose commit. The frozen telescope definitions
+carry forward with updated release provenance. The configuration SHA-256 is
 `8d37fd24fcf8ef4aa98d524ffe83029a2c77a35b3f155f428ecb121957aded6d`.
 
-Before activation:
+All four pinned-engine integration tests passed. After activation, ut5
+completed the queued full K2-25 canary (`sinistro/211003/K2-25/release_517_canary`).
+Its light curve contained all three expected measurements and its product
+record identified the pinned engine commit.
 
-- Run `deploy/engines.py verify prose` on ut3–ut7; only ut2 is recorded above.
-- Run `tests/test_pinned_engines_slow.py` and compare known datasets with 3.9.0,
-  including a sparse MuSCAT2 field and a muscat4 night. No real-data comparison
-  is recorded for this candidate.
+The MuSCAT2 WASP104b comparison reproduced all 137 fluxes and timestamps.
+For MuSCAT4 TOI-5012, one additional low-signal exposure in `i_narrow`
+raised the 10-minute binned scatter from 2,687 to 9,759 ppm, while the largest
+normalized-flux difference across the 318 shared exposures was 0.000168.
+[Rollout results and benchmark details](https://github.com/muscat-team/muscatdb/pull/517#issuecomment-7407085517)
 
 Behaviour changes to announce, described under
 [target identification](../docs/science.md#target-identification):
