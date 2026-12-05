@@ -7,6 +7,7 @@ optional test exercises the real example reduction when it is present.
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 
@@ -2017,6 +2018,163 @@ class TestReducedWithoutGaia:
         saves = self._sync(monkeypatch, [row])
         assert saves[-1]["state"] == "done"
         assert saves[-1]["error_desc"] == ""
+
+
+PARTIAL_LINE = (
+    "2026-12-02 15:35:05 - ERROR: photometry PARTIAL FAILURE: 3/4 bands reduced "
+    "(172s elapsed); failed/skipped=['zs']\n"
+)
+ZS_REASON = "target not located, set --tID"
+
+
+def _band_record(outcome="usable", reason=None):
+    return dict(
+        outcome=outcome, target_index=2 if outcome == "usable" else None,
+        identification_method="wcs_match" if outcome == "usable" else None,
+        comparison_stars=[1, 3] if outcome == "usable" else None,
+        aperture_index=None, aperture_radius_px=None, failure_reason=reason,
+    )
+
+
+def _write_band_outcomes(rdir, failed=("zs",), target=TARGET, version=1):
+    bands = {
+        band: _band_record("failed", ZS_REASON) if band in failed else _band_record()
+        for band in ("gp", "rp", "ip", "zs")
+    }
+    record = dict(version=version, target=target, test_run=False, bands=bands)
+    (rdir / "band_outcomes.json").write_text(json.dumps(record))
+
+
+class TestPartialRun:
+    """A run that reduced some bands finishes as done with a warning naming the
+    failed bands, read from prose2's band_outcomes.json (#452)."""
+
+    WARNING = f"3 of 4 bands reduced. zs: {ZS_REASON}"
+
+    _clear_jobs = staticmethod(TestFinalizeGrace._clear_jobs)
+    _sync = TestReducedWithoutGaia._sync
+
+    def _finished_job(self, monkeypatch, tmp_path, log_text=PARTIAL_LINE, **record):
+        log = TestReducedWithoutGaia._finished_job(self, monkeypatch, tmp_path, log_text)
+        phot._JOBS[phot.job_key(INST, DATE, TARGET)].proc._rc = 3
+        if record.pop("write", True):
+            _write_band_outcomes(log.parent, **record)
+
+    def _lost_parent_row(self, monkeypatch, tmp_path, log_text=PARTIAL_LINE):
+        self._clear_jobs()
+        rdir = tmp_path / INST / DATE
+        rdir.mkdir(parents=True)
+        phot._run_log_path(rdir, INST, DATE, TARGET).write_text(log_text)
+        monkeypatch.setattr(phot, "results_dir", lambda inst, date: rdir)
+        monkeypatch.setattr(phot, "_detect_process_running", lambda rdir: False)
+        row = dict(
+            key=f"photometry:{INST}/{DATE}/{TARGET}", type="photometry", inst=INST,
+            date=DATE, target=TARGET, state="running", returncode=None, elapsed=10,
+            started_at=1.0, error_desc="", run_type="full", params="",
+        )
+        return rdir, row
+
+    def test_partial_run_is_saved_as_done_with_the_failed_band(self, monkeypatch, tmp_path):
+        self._finished_job(monkeypatch, tmp_path)
+        try:
+            saves = self._sync(monkeypatch)
+            assert (saves[-1]["state"], saves[-1]["returncode"]) == ("done", 3)
+            assert saves[-1]["error_desc"] == self.WARNING
+        finally:
+            self._clear_jobs()
+
+    def test_status_reports_the_failed_band_as_a_warning(self, monkeypatch, tmp_path):
+        self._finished_job(monkeypatch, tmp_path)
+        try:
+            s = phot.job_status(INST, DATE, TARGET)
+            assert s["state"] == "done"
+            assert s["warnings"] == [self.WARNING]
+            assert s["error_desc"] == ""
+        finally:
+            self._clear_jobs()
+
+    def test_run_with_no_usable_band_stays_an_error(self, monkeypatch, tmp_path):
+        self._finished_job(monkeypatch, tmp_path, failed=("gp", "rp", "ip", "zs"))
+        try:
+            saves = self._sync(monkeypatch)
+            assert saves[-1]["state"] == "error"
+            assert "PARTIAL FAILURE" in saves[-1]["error_desc"]
+        finally:
+            self._clear_jobs()
+
+    @pytest.mark.parametrize("record", [dict(write=False), dict(target="Other"), dict(version=2)])
+    def test_partial_log_without_a_matching_record_stays_an_error(self, monkeypatch, tmp_path, record):
+        # No record (older prose2), another target's record in a shared legacy
+        # directory, or a record format this code does not know.
+        self._finished_job(monkeypatch, tmp_path, **record)
+        try:
+            assert phot.job_status(INST, DATE, TARGET)["state"] == "error"
+            assert self._sync(monkeypatch)[-1]["state"] == "error"
+        finally:
+            self._clear_jobs()
+
+    def test_record_is_ignored_when_the_log_reports_no_partial_failure(self, monkeypatch, tmp_path):
+        # A crashed run also leaves a record with failed bands, but logs no result line.
+        self._finished_job(monkeypatch, tmp_path, "Traceback (most recent call last):\n")
+        phot._JOBS[phot.job_key(INST, DATE, TARGET)].proc._rc = 1
+        try:
+            assert self._sync(monkeypatch)[-1]["state"] == "error"
+        finally:
+            self._clear_jobs()
+
+    def test_partial_run_without_gaia_keeps_both_warnings(self, monkeypatch, tmp_path):
+        self._finished_job(monkeypatch, tmp_path, NO_GAIA_LINE + PARTIAL_LINE)
+        try:
+            saves = self._sync(monkeypatch)
+            assert saves[-1]["error_desc"] == f"{self.WARNING}. {phot.NO_GAIA_WARNING}"
+        finally:
+            self._clear_jobs()
+
+    def test_record_lost_before_saving_is_an_error_despite_a_gaia_warning(self, monkeypatch, tmp_path):
+        # The record is read once to resolve the state and again to save it. If
+        # it is gone by then, the Gaia warning alone must not keep the run done.
+        self._finished_job(monkeypatch, tmp_path, NO_GAIA_LINE + PARTIAL_LINE)
+        answers = iter([self.WARNING])
+        monkeypatch.setattr(phot, "_partial_warning", lambda *a: next(answers, ""))
+        try:
+            saves = self._sync(monkeypatch)
+            assert saves[-1]["state"] == "error"
+        finally:
+            self._clear_jobs()
+
+    def test_record_lost_after_the_save_decision_keeps_both_warnings(self, monkeypatch, tmp_path):
+        # The record is there when the state is resolved and when the save is
+        # decided, then gone. The row is saved done, so it must still name the
+        # failed band, from the read that decided it.
+        self._finished_job(monkeypatch, tmp_path, NO_GAIA_LINE + PARTIAL_LINE)
+        answers = iter([self.WARNING, self.WARNING])
+        monkeypatch.setattr(phot, "_partial_warning", lambda *a: next(answers, ""))
+        try:
+            saves = self._sync(monkeypatch)
+            assert saves[-1]["state"] == "done"
+            assert saves[-1]["error_desc"] == f"{self.WARNING}. {phot.NO_GAIA_WARNING}"
+        finally:
+            self._clear_jobs()
+
+    def test_lost_parent_record_lost_after_the_decision_keeps_both_warnings(self, monkeypatch, tmp_path):
+        _rdir, row = self._lost_parent_row(monkeypatch, tmp_path, NO_GAIA_LINE + PARTIAL_LINE)
+        answers = iter([self.WARNING])
+        monkeypatch.setattr(phot, "_partial_warning", lambda *a: next(answers, ""))
+        saves = self._sync(monkeypatch, [row])
+        assert saves[-1]["state"] == "done"
+        assert saves[-1]["error_desc"] == f"{self.WARNING}. {phot.NO_GAIA_WARNING}"
+
+    def test_lost_parent_partial_run_is_done_with_the_warning(self, monkeypatch, tmp_path):
+        rdir, row = self._lost_parent_row(monkeypatch, tmp_path)
+        _write_band_outcomes(rdir)
+        saves = self._sync(monkeypatch, [row])
+        assert (saves[-1]["state"], saves[-1]["returncode"]) == ("done", 3)
+        assert saves[-1]["error_desc"] == self.WARNING
+
+    def test_lost_parent_partial_run_without_a_record_is_not_done(self, monkeypatch, tmp_path):
+        _rdir, row = self._lost_parent_row(monkeypatch, tmp_path)
+        saves = self._sync(monkeypatch, [row])
+        assert all(s["state"] != "done" for s in saves)
 
 
 # ── routes (FastAPI TestClient) ──────────────────────────────────────────────
