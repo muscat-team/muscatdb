@@ -1703,9 +1703,9 @@ class TestDatabase:
                 "INSERT INTO frames (instrument, obsdate, ccd, filename, object, jd_start,"
                 " proposal_id, request_id) VALUES ('muscat3', '261201', ?, ?, ?, ?, ?, ?)",
                 [
-                    (0, "a", "TOI-6109", 3.0, "P1", 200),
-                    (1, "b", "TOI-6109", 3.0, "P1", 200),
-                    (0, "c", "TOI-6109", 1.0, "P1", 100),
+                    (0, "a", "TOI-6109", 3.0, "P1", 100),
+                    (1, "b", "TOI-6109", 3.0, "P1", 100),
+                    (0, "c", "TOI-6109", 1.0, "P1", 200),
                     (0, "d", "TOI-6109", 2.0, "P1", None),
                     (0, "e", "TOI-6109", 4.0, "SECRET", 300),
                     (0, "f", "TOI-1", 0.5, "P1", 999),
@@ -1714,10 +1714,10 @@ class TestDatabase:
             conn.commit()
             conn.close()
 
-            assert get_lco_request_ids(db_path, "muscat3", "261201", "TOI-6109") == [100, 200, 300]
+            assert get_lco_request_ids(db_path, "muscat3", "261201", "TOI-6109") == [200, 100, 300]
             assert get_lco_request_ids(
                 db_path, "muscat3", "261201", "TOI-6109", denied=frozenset({"SECRET"}),
-            ) == [100, 200]
+            ) == [200, 100]
             assert get_lco_request_ids(db_path, "muscat3", "261202", "TOI-6109") == []
         finally:
             os.unlink(db_path)
