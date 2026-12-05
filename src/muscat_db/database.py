@@ -110,7 +110,8 @@ CREATE TABLE IF NOT EXISTS frames (
     airmass     REAL,
     focus       REAL,
     pa          REAL,
-    proposal_id TEXT NOT NULL DEFAULT ''
+    proposal_id TEXT NOT NULL DEFAULT '',
+    request_id  INTEGER
 );
 
 CREATE INDEX IF NOT EXISTS idx_frames_inst_date ON frames(instrument, obsdate);
@@ -604,6 +605,9 @@ _MIGRATIONS = [
     "ALTER TABLE group_grants ADD COLUMN target_key_version INTEGER",
     "ALTER TABLE group_grants_revoked ADD COLUMN target_key TEXT",
     "ALTER TABLE group_grants_revoked ADD COLUMN target_key_version INTEGER",
+    # issue #521: the LCO request (REQNUM) a frame belongs to, linked from the
+    # photometry page. NULL for muscat/muscat2 and until a date is rescanned.
+    "ALTER TABLE frames ADD COLUMN request_id INTEGER",
 ]
 
 
@@ -751,6 +755,7 @@ def _read_frame_rows(inst_name: str, obsdate: str, csv_path: str, ccd: int) -> l
                 _safe_float(row.get(focus_key, "0")),
                 _safe_float(row.get(pa_key, "0")) if pa_key else None,
                 row.get("PROPID", ""),
+                _parse_request_id(row.get("REQNUM")),
             ))
     return rows_to_insert
 
@@ -770,8 +775,8 @@ def _ingest_csv_jobs(conn: sqlite3.Connection, csv_jobs: list[tuple[str, str, st
                 """INSERT INTO frames
                    (instrument, obsdate, ccd, filename, object, jd_start, ut_start,
                     exptime, read_mode, filter, ra, declination, airmass, focus, pa,
-                    proposal_id)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    proposal_id, request_id)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 rows_to_insert,
             )
             count += len(rows_to_insert)
@@ -1480,6 +1485,15 @@ def _safe_float(v: str) -> float | None:
         return float(v)
     except (ValueError, TypeError):
         return None
+
+
+def _parse_request_id(v: str | None) -> int | None:
+    """A header REQNUM as a positive int; None for blank, ``UNSPECIFIED`` or junk."""
+    try:
+        n = int((v or "").strip())
+    except ValueError:
+        return None
+    return n if n > 0 else None
 
 
 def get_instruments(
@@ -2304,6 +2318,25 @@ def get_target_frames(
             frame = dict(zip(columns, row))
             by_ccd.setdefault(frame["ccd"], []).append(frame)
         return by_ccd
+
+
+def get_lco_request_ids(
+    db_path: str, instrument: str, obsdate: str, object_name: str,
+    *, denied: frozenset[str] = frozenset(),
+) -> list[int]:
+    """Distinct LCO request IDs of one target's frames on a night, in the
+    order their first frame was taken, without those under a *denied* proposal."""
+    visible, visible_params = sql_not_denied(denied)
+    with get_conn(db_path) as conn:
+        cur = conn.execute(
+            f"""SELECT request_id FROM frames
+               WHERE instrument = ? AND obsdate = ? AND object = ?
+                 AND request_id IS NOT NULL AND {visible}
+               GROUP BY request_id
+               ORDER BY MIN(jd_start), request_id""",
+            (instrument, obsdate, object_name, *visible_params),
+        )
+        return [r[0] for r in cur.fetchall()]
 
 
 def get_observed_pointing(

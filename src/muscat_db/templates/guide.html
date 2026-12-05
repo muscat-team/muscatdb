@@ -1568,6 +1568,7 @@ erDiagram
               <li><strong>Annulus sizing</strong> — the inner radius (R<sub>in</sub>) is set to 6 &times; FWHM, the outer (R<sub>out</sub>) to 10 &times; FWHM (capped at 100 pix). These values are then adjusted inward if a Gaia source brighter than 10% of the target flux falls within the annulus.</li>
               <li><strong>Aperture grid</strong> — a series of radii from 1 &times; FWHM up to R<sub>in</sub> in 2-pixel steps is generated, and the one that minimizes scatter on the brightest stars is selected individually per image.</li>
             </ul>
+            <p>On the Jobs page, select <strong>Done with warnings</strong> and <strong>Photometry</strong> to find completed reductions that need review. The Gaia aperture warning appears on test and full runs when prose reports that it could neither query Gaia nor load a cached catalog for aperture geometry. A cache hit is sufficient. For custom apertures, check the configured radii. Empty catalog results, contamination calculation failures, and proper-motion matching have separate diagnostics in the run log.</p>
             <p><strong>When to override:</strong> for crowded fields where Gaia sources are too numerous (the annulus becomes unusably small), or for isolated bright targets where the heuristic is overly conservative. Use <code>--aper_radii MIN,MAX,DR</code> and <code>--annulus RIN,ROUT</code> to set custom values.</p>
           </div>
         </div>
