@@ -15,8 +15,8 @@
 </div>
 <div class="jobs-summary" id="inst-summary"></div>
 
-{% set status_order = ['running', 'pending', 'done', 'error', 'cancelled'] %}
-{% set status_labels = {'running': 'Running', 'pending': 'Pending', 'done': 'Done', 'error': 'Failed', 'cancelled': 'Cancelled'} %}
+{% set status_order = ['running', 'pending', 'done', 'warnings', 'error', 'cancelled'] %}
+{% set status_labels = {'running': 'Running', 'pending': 'Pending', 'done': 'Done', 'warnings': 'Done with warnings', 'error': 'Failed', 'cancelled': 'Cancelled'} %}
 {% macro delete_button(j, style='') -%}
   {%- if j.state in ('done', 'error', 'cancelled') -%}
     {%- if j.can_delete -%}
@@ -36,7 +36,7 @@
       {%- else -%}/lco/archive
       {%- endif -%}
     {%- endset %}
-    <tr class="job-row" data-key="{{ j.key }}" data-status="{{ j.state }}" data-type="{{ j.type }}"
+    <tr class="job-row" data-key="{{ j.key }}" data-status="{{ j.state }}" data-warnings="{{ 1 if j.warnings else 0 }}" data-type="{{ j.type }}"
         data-started-at="{{ j.started_at | default(0) | int }}"
         data-user-name="{{ j.user_name or '' }}"
         data-stored="{% if j.stored %}1{% else %}0{% endif %}"
@@ -559,6 +559,7 @@
   }
 
   function replaceStatusBadge(row, state, warnings) {
+    row.dataset.warnings = state === 'done' && warnings && warnings.length ? '1' : '0';
     var td = row.querySelector('.status-cell');
     if (!td) return;
     var labels = {done: 'Done', error: 'Failed', cancelled: 'Cancelled', running: 'Running', cancelling: 'Cancelling…', pending: 'Pending'};
@@ -716,7 +717,7 @@
 
   // ── Search ───────────────────────────────────────────────────────────────
   function updateCounts() {
-    var counts = { running: 0, pending: 0, done: 0, error: 0, cancelled: 0 };
+    var counts = { running: 0, pending: 0, done: 0, warnings: 0, error: 0, cancelled: 0 };
     var nonHiddenCount = 0;
     allRows.forEach(function(r) {
       var isHidden = hiddenKeys.indexOf(r.getAttribute('data-key')) !== -1;
@@ -724,6 +725,7 @@
         nonHiddenCount++;
         var s = r.getAttribute('data-status');
         if (s === 'cancelling') s = 'running';
+        if (r.dataset.warnings === '1') counts.warnings++;
         if (counts[s] !== undefined) {
           counts[s]++;
         }
@@ -761,6 +763,8 @@
           && r.getAttribute('data-lco-followup-ready') === '1';
         if (activeStatus === 'running') {
           ok = (s === 'running' || s === 'cancelling' || keepLcoFollowupVisible);
+        } else if (activeStatus === 'warnings') {
+          ok = r.dataset.warnings === '1';
         } else {
           ok = s === activeStatus;
         }

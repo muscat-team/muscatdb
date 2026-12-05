@@ -1964,22 +1964,27 @@ class TestReducedWithoutGaia:
         finally:
             self._clear_jobs()
 
-    def test_status_of_a_persisted_run_reports_the_warning(self, monkeypatch, tmp_path):
+    @pytest.mark.parametrize("stored", ["", phot.NO_GAIA_WARNING])
+    def test_status_of_a_persisted_run_reports_the_warning(self, monkeypatch, tmp_path, stored):
         self._clear_jobs()
         rdir = tmp_path / INST / DATE
         rdir.mkdir(parents=True)
-        phot._run_log_path(rdir, INST, DATE, TARGET).write_text(NO_GAIA_LINE + SUCCESS_LINE)
+        log = phot._run_log_path(rdir, INST, DATE, TARGET)
+        log.write_text(NO_GAIA_LINE + SUCCESS_LINE)
         monkeypatch.setattr(phot, "results_dir", lambda inst, date: rdir)
         row = dict(
             key=f"photometry:{INST}/{DATE}/{TARGET}", type="photometry", inst=INST,
             date=DATE, target=TARGET, state="done", returncode=0, elapsed=10,
-            started_at=1.0, error_desc=phot.NO_GAIA_WARNING, run_type="full", params="",
+            started_at=1.0, error_desc=stored, run_type="full", params="",
         )
         monkeypatch.setattr("muscat_db.database.get_persisted_jobs", lambda: [row])
         s = phot.job_status(INST, DATE, TARGET)
         assert s["state"] == "done"
         assert s["warnings"] == [phot.NO_GAIA_WARNING]
         assert s["error_desc"] == ""
+        if not stored:
+            log.write_text(SUCCESS_LINE)
+            assert phot.job_status(INST, DATE, TARGET)["warnings"] == []
 
     def test_lost_parent_success_keeps_the_warning(self, monkeypatch, tmp_path):
         self._clear_jobs()
