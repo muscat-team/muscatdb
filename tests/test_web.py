@@ -3336,6 +3336,57 @@ def test_photometry_page_links_to_fov_after_obslog(mock_db, monkeypatch, tmp_pat
     ) in html
 
 
+def _stub_empty_photometry(monkeypatch, tmp_path):
+    from muscat_db import web
+
+    monkeypatch.setattr(web.phot, "list_photometry_runs", lambda inst, date, target: ([], {}))
+    monkeypatch.setattr(web.phot, "list_outputs", lambda *args, **kwargs: web.phot.empty_outputs())
+    monkeypatch.setattr(web.phot, "command_str", lambda inst, date, target, test_run=False: "run photometry")
+    monkeypatch.setattr(web.phot, "raw_data_dir", lambda inst, date: tmp_path)
+
+
+def _insert_frames(db_path, rows):
+    conn = sqlite3.connect(db_path)
+    conn.executemany(
+        "INSERT INTO frames (instrument, obsdate, ccd, filename, object, jd_start, request_id)"
+        " VALUES (?, ?, 0, ?, ?, ?, ?)",
+        rows,
+    )
+    conn.commit()
+    conn.close()
+
+
+def test_photometry_page_links_each_lco_request(mock_db, monkeypatch, tmp_path):
+    """Issue #521: a reduction spanning two LCO requests links both, in order,
+    after Show FOV."""
+    _stub_empty_photometry(monkeypatch, tmp_path)
+    _insert_frames(mock_db, [
+        ("muscat3", "261201", "f1", "TOI-6109", 1.0, 4236675),
+        ("muscat3", "261201", "f2", "TOI-6109", 2.0, 4236702),
+    ])
+
+    r = TestClient(app).get("/photometry?inst=muscat3&date=261201&target=TOI-6109")
+
+    assert r.status_code == 200
+    html = r.text
+    first = html.index('href="https://observe.lco.global/requests/4236675" target="_blank" rel="noopener"')
+    second = html.index('href="https://observe.lco.global/requests/4236702" target="_blank" rel="noopener"')
+    assert html.index("Show FOV") < first < second
+    assert ">LCO request #4236675</a>" in html
+    assert ">#4236702</a>" in html
+
+
+def test_photometry_page_has_no_lco_request_link_without_request_id(mock_db, monkeypatch, tmp_path):
+    _stub_empty_photometry(monkeypatch, tmp_path)
+    _insert_frames(mock_db, [("muscat2", "261201", "f1", "TOI-6109", 1.0, None)])
+
+    r = TestClient(app).get("/photometry?inst=muscat2&date=261201&target=TOI-6109")
+
+    assert r.status_code == 200
+    assert "observe.lco.global/requests" not in r.text
+    assert "LCO request" not in r.text
+
+
 def test_jd_to_utc_minute_rounds_and_formats():
     from muscat_db.web import _jd_to_utc_minute
 
