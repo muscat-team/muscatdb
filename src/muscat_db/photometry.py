@@ -2924,9 +2924,13 @@ def _partial_warning(log: Path | None, inst: str, date: str, target: str, run_id
     return f"{len(bands) - len(failed)} of {len(bands)} bands reduced. {reasons}"
 
 
-def _done_warnings(log: Path | None, inst: str, date: str, target: str, run_id: str = "") -> str:
-    """Every warning to store on a done job, as one string ("" when none)."""
-    partial = _partial_warning(log, inst, date, target, run_id)
+def _done_warnings(log: Path | None, partial: str) -> str:
+    """Every warning to store on a done job, as one string ("" when none).
+
+    ``partial`` is the :func:`_partial_warning` the caller already read to
+    decide the job's state, so the stored text matches that decision even if
+    prose2's record changes afterwards.
+    """
     other = _done_warning(log)
     if partial and other:
         return f"{partial.rstrip('.')}. {other}"
@@ -3120,7 +3124,8 @@ def job_status(inst: str, date: str, target: str, run_id: str = "") -> dict:
         error_desc = "Cancelled by user"
     elif state == "done":
         warnings, error_desc = _status_warnings(
-            state, _done_warnings(job_log, job.inst, job.date, job.target, job.run_id)
+            state,
+            _done_warnings(job_log, _partial_warning(job_log, job.inst, job.date, job.target, job.run_id)),
         )
     return {
         "state": state,
@@ -3381,7 +3386,7 @@ def sync_jobs() -> None:
             partial = ""
             if persist_state == "done":
                 partial = _partial_warning(job.log_path, job.inst, job.date, job.target, job.run_id)
-                warning = _done_warnings(job.log_path, job.inst, job.date, job.target, job.run_id)
+                warning = _done_warnings(job.log_path, partial)
             # Reached only if the record changed after _resolve_job_state read it.
             if persist_state == "done" and _log_has_partial_failure(job.log_path) and not partial:
                 persist_state = "error"
@@ -3474,7 +3479,7 @@ def sync_jobs() -> None:
                     returncode=_PROSE_EXIT_PARTIAL_FAILURE if partial else 0,
                     elapsed=elapsed,
                     started_at=started_at,
-                    error_desc=_done_warnings(lp, inst, date, target, run_id),
+                    error_desc=_done_warnings(lp, partial),
                     run_id=run_id,
                 )
                 database.refresh_target_status(target)

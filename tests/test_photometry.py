@@ -2142,6 +2142,28 @@ class TestPartialRun:
         finally:
             self._clear_jobs()
 
+    def test_record_lost_after_the_save_decision_keeps_both_warnings(self, monkeypatch, tmp_path):
+        # The record is there when the state is resolved and when the save is
+        # decided, then gone. The row is saved done, so it must still name the
+        # failed band, from the read that decided it.
+        self._finished_job(monkeypatch, tmp_path, NO_GAIA_LINE + PARTIAL_LINE)
+        answers = iter([self.WARNING, self.WARNING])
+        monkeypatch.setattr(phot, "_partial_warning", lambda *a: next(answers, ""))
+        try:
+            saves = self._sync(monkeypatch)
+            assert saves[-1]["state"] == "done"
+            assert saves[-1]["error_desc"] == f"{self.WARNING}. {phot.NO_GAIA_WARNING}"
+        finally:
+            self._clear_jobs()
+
+    def test_lost_parent_record_lost_after_the_decision_keeps_both_warnings(self, monkeypatch, tmp_path):
+        _rdir, row = self._lost_parent_row(monkeypatch, tmp_path, NO_GAIA_LINE + PARTIAL_LINE)
+        answers = iter([self.WARNING])
+        monkeypatch.setattr(phot, "_partial_warning", lambda *a: next(answers, ""))
+        saves = self._sync(monkeypatch, [row])
+        assert saves[-1]["state"] == "done"
+        assert saves[-1]["error_desc"] == f"{self.WARNING}. {phot.NO_GAIA_WARNING}"
+
     def test_lost_parent_partial_run_is_done_with_the_warning(self, monkeypatch, tmp_path):
         rdir, row = self._lost_parent_row(monkeypatch, tmp_path)
         _write_band_outcomes(rdir)
