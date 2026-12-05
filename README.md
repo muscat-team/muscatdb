@@ -604,7 +604,7 @@ What can erase a consolidation:
 | `build-db` | drops and rebuilds from CSVs | consolidate in the FITS tree, never in `muscat.db` |
 | stale obslog CSV | usually survives a rescan (removed only by #108's same-call multi-CCD proof, or a single-CCD instrument's 72h grace window, #115); still ingested until then | delete it, or rename its dir to a non-YYMMDD name |
 | `scan-missing` / `scan-all` | regenerates any raw dir whose name is not an existing obslog dir | keep raw and obslog dir names consistent; remove emptied raw dirs |
-| `scan-yesterday` (cron) | scans yesterday only | historical consolidation is never revisited — this is why a one-off move survives |
+| `scan-yesterday` (cron) | scans yesterday and checks nights 2–7 days ago for new or changed raw directories (ctime) | consolidate in the raw FITS tree so a rescan preserves the move. Older nights are outside the nightly window. |
 | LCO re-download | `frame_destination()` uses `DATE_OBS` | fix it, or every consolidation is temporary |
 
 Escape hatch: `_discover_csv_jobs` skips directories failing `_is_obsdate()`, so
