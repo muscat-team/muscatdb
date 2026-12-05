@@ -2834,6 +2834,8 @@ _TERMINAL_LOG_MARKERS = (
     "photometry FAILED",
 )
 _PARTIAL_FAILURE_MARKER = "photometry PARTIAL FAILURE"
+# prose2's run_photometry.EXIT_PARTIAL_FAILURE: some requested bands reduced.
+_PROSE_EXIT_PARTIAL_FAILURE = 3
 # prose logs this only after every band's outputs are written, so it is a
 # reliable proxy for "the reduction finished successfully" even when the tracked
 # parent was lost/killed (server --reload, watchdog) before muscat-db saw it exit.
@@ -2926,8 +2928,11 @@ def _partial_warning(log: Path | None, inst: str, date: str, target: str, run_id
 
 def _done_warnings(log: Path | None, inst: str, date: str, target: str, run_id: str = "") -> str:
     """Every warning to store on a done job, as one string ("" when none)."""
-    found = (_partial_warning(log, inst, date, target, run_id), _done_warning(log))
-    return " ".join(w for w in found if w)
+    partial = _partial_warning(log, inst, date, target, run_id)
+    other = _done_warning(log)
+    if partial and other:
+        return f"{partial.rstrip('.')}. {other}"
+    return partial or other
 
 
 def _finalize_config() -> jobs.FinalizeConfig:
@@ -3375,9 +3380,12 @@ def sync_jobs() -> None:
 
             error_desc = ""
             warning = ""
+            partial = ""
             if persist_state == "done":
+                partial = _partial_warning(job.log_path, job.inst, job.date, job.target, job.run_id)
                 warning = _done_warnings(job.log_path, job.inst, job.date, job.target, job.run_id)
-            if persist_state == "done" and _log_has_partial_failure(job.log_path) and not warning:
+            # Reached only if the record changed after _resolve_job_state read it.
+            if persist_state == "done" and _log_has_partial_failure(job.log_path) and not partial:
                 persist_state = "error"
                 job.state = "error"
                 error_desc = _get_error_desc(job.log_path, persist_rc)
@@ -3465,7 +3473,7 @@ def sync_jobs() -> None:
                     date=date,
                     target=target,
                     state="done",
-                    returncode=3 if partial else 0,
+                    returncode=_PROSE_EXIT_PARTIAL_FAILURE if partial else 0,
                     elapsed=elapsed,
                     started_at=started_at,
                     error_desc=_done_warnings(lp, inst, date, target, run_id),

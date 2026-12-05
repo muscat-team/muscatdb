@@ -2121,7 +2121,19 @@ class TestPartialRun:
         self._finished_job(monkeypatch, tmp_path, NO_GAIA_LINE + PARTIAL_LINE)
         try:
             saves = self._sync(monkeypatch)
-            assert saves[-1]["error_desc"] == f"{self.WARNING} {phot.NO_GAIA_WARNING}"
+            assert saves[-1]["error_desc"] == f"{self.WARNING}. {phot.NO_GAIA_WARNING}"
+        finally:
+            self._clear_jobs()
+
+    def test_record_lost_before_saving_is_an_error_despite_a_gaia_warning(self, monkeypatch, tmp_path):
+        # The record is read once to resolve the state and again to save it. If
+        # it is gone by then, the Gaia warning alone must not keep the run done.
+        self._finished_job(monkeypatch, tmp_path, NO_GAIA_LINE + PARTIAL_LINE)
+        answers = iter([self.WARNING])
+        monkeypatch.setattr(phot, "_partial_warning", lambda *a: next(answers, ""))
+        try:
+            saves = self._sync(monkeypatch)
+            assert saves[-1]["state"] == "error"
         finally:
             self._clear_jobs()
 
