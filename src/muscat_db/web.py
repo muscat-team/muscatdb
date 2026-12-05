@@ -116,6 +116,7 @@ from muscat_db.auth import (
     is_same_origin as _is_same_origin,
     csrf_error as _csrf_error,
 )
+from muscat_db import staging_imports
 from muscat_db import transit_fit as fit
 from muscat_db import target_precision
 from muscat_db import lc_upload
@@ -660,6 +661,10 @@ async def _nginx_auth_middleware(request: Request, call_next):
             "(proxy address or shared secret did not validate)",
             forwarded, client_host,
         )
+    from muscat_db import staging_access
+
+    if staging_access.configured() and not await asyncio.to_thread(staging_access.remaining_access, user):
+        return JSONResponse({"error": "Staging requires a current production grant mirror and account"}, status_code=403)
     request.state.user = user
     request.state.auth_method = (
         None if not user else ("cloudflare" if is_email_identity(forwarded) else "basic")
@@ -787,6 +792,114 @@ if not _mount_muscat2_quicklook(app, MUSCAT2_HTML_DIR):
     )
 
 
+@app.get("/api/staging/observations")
+def staging_observations(request: Request, target: str = Query(min_length=1)):
+    """Find visible production nights for the staging import selector."""
+    from muscat_db import staging_access
+
+    if not staging_access.configured():
+        raise HTTPException(404)
+    user = _request_user(request)
+    if not user:
+        raise HTTPException(403)
+    return staging_imports.observations(user, target)
+
+
+def _staging_import_user(request, level="transit_fit"):
+    if not os.environ.get("MUSCAT_STAGING_SOURCE_DB") or not os.environ.get(staging_imports.SOURCE_DIR[level]):
+        raise HTTPException(404)
+    user = _request_user(request)
+    if not user:
+        raise HTTPException(403)
+    return user
+
+
+@app.get("/api/staging/transit-fits")
+def staging_transit_fits(request: Request, inst: str, date: str, target: str):
+    user = _staging_import_user(request)
+    try:
+        return staging_imports.available_products(user, inst, date, target)
+    except (FileNotFoundError, ValueError):
+        return []
+
+
+@app.post("/api/staging/transit-fits")
+def import_staging_transit_fit(request: Request, inst: str = Body(), date: str = Body(),
+                              target: str = Body(), run: str = Body()):
+    user = _staging_import_user(request)
+    try:
+        imported = staging_imports.import_product(user, inst, date, target, run)
+    except FileNotFoundError:
+        raise HTTPException(404, "Fit unavailable")
+    except ValueError as exc:
+        raise HTTPException(409, str(exc))
+    return {"url": "/transit-fit?" + urlencode(dict(inst=inst, date=date, target=target, run=imported))}
+
+
+@app.get("/api/staging/photometry")
+def staging_photometry(request: Request, inst: str, date: str, target: str):
+    user = _staging_import_user(request, "photometry")
+    try:
+        return staging_imports.available_products(user, inst, date, target, "photometry")
+    except (ValueError, FileNotFoundError):
+        return []
+
+
+@app.post("/api/staging/photometry")
+def import_staging_photometry(request: Request, inst: str = Body(), date: str = Body(),
+                              target: str = Body(), run: str = Body()):
+    user = _staging_import_user(request, "photometry")
+    try:
+        imported = staging_imports.import_product(user, inst, date, target, run, "photometry")
+    except FileNotFoundError:
+        raise HTTPException(404, "Reduction unavailable")
+    except ValueError as exc:
+        raise HTTPException(409, str(exc))
+    return {"url": "/photometry?" + urlencode(dict(inst=inst, date=date, target=target, run=imported))}
+
+
+@app.get("/api/staging/ephemeris")
+def staging_ephemeris(request: Request, target: str):
+    user = _staging_import_user(request)
+    times = bool(staging_imports.timing_fits(user, target))
+    runs = []
+    if os.environ.get("MUSCAT_STAGING_SOURCE_TTV_DIR"):
+        try:
+            runs = staging_imports.available_products(user, "_", "_", target, "ttv_fit")
+        except FileNotFoundError:
+            pass
+    return {"timings": times, "runs": runs}
+
+
+@app.post("/api/staging/ephemeris")
+def import_staging_ephemeris(request: Request, targets: list[str] = Body(), run: str = Body("")):
+    user = _staging_import_user(request)
+    targets = list(dict.fromkeys(t.strip() for t in targets if t.strip()))
+    if not targets:
+        raise HTTPException(400, "Select a target")
+    try:
+        fits = [staging_imports.timing_fits(user, t) for t in targets]
+        if any(not rows for i, rows in enumerate(fits) if i or not run):
+            raise FileNotFoundError
+        selected = ""
+        if run:
+            _staging_import_user(request, "ttv_fit")
+            if run not in staging_imports.available_products(user, "_", "_", targets[0], "ttv_fit"):
+                raise FileNotFoundError
+        fit_runs = {}
+        for rows in fits:
+            for args in rows:
+                fit_runs[args] = staging_imports.import_product(user, *args)
+        if run:
+            selected = staging_imports.import_product(user, "_", "_", targets[0], run, "ttv_fit", fit_runs=fit_runs)
+    except FileNotFoundError:
+        raise HTTPException(404, "Timing data unavailable")
+    except ValueError as exc:
+        raise HTTPException(409, str(exc))
+    url = "/ephemeris?targets=" + ",".join(quote(t, safe="") for t in targets)
+    return {"url": url + ("&run=" + quote(selected, safe="") if selected else "")}
+
+
 @app.get("/healthz", include_in_schema=False)
 async def healthz():
     """Minimal public liveness probe; it deliberately exposes no app state.
@@ -818,6 +931,9 @@ def _static_url(name: str) -> str:
 
 
 jinja.globals["static_url"] = _static_url
+jinja.globals["staging_photometry_import"] = bool(os.environ.get("MUSCAT_STAGING_SOURCE_DB") and os.environ.get("MUSCAT_STAGING_SOURCE_PROSE_DIR"))
+jinja.globals["staging_fit_import"] = bool(os.environ.get("MUSCAT_STAGING_SOURCE_DB") and os.environ.get("MUSCAT_STAGING_SOURCE_TIMER_DIR"))
+jinja.globals["staging_commit"] = os.environ.get("MUSCAT_STAGING_COMMIT")
 
 
 def _is_static_site() -> bool:
@@ -948,6 +1064,12 @@ def _launch_response(result: dict) -> JSONResponse:
     return JSONResponse(result, status_code=429 if result.get("limit_exceeded") else 400)
 
 
+def _fit_curve_hidden(products, inst, date, target, curve):
+    if curve in fit.imported_fit_curves(inst, date, target, curve.parent.name):
+        return products.hidden("transit_fit", inst, date, target, curve.parent.name)
+    return products.hidden("photometry", inst, date, target, _photometry_run_of_csv(curve))
+
+
 def _restrict_csv_selection(inst: str, date: str, target: str, selected: list | None) -> list | None:
     """The light curves a transit fit may read: *selected* (all when None)
     minus those from photometry runs the viewer may not see. Without this a
@@ -959,9 +1081,9 @@ def _restrict_csv_selection(inst: str, date: str, target: str, selected: list | 
     products = _product_visibility(denied)
     chosen = None if selected is None else {str(p) for p in selected}
     return [
-        str(c) for c in fit.get_csv_lightcurves(inst, date, target)
+        str(c) for c in fit.fit_curve_candidates(inst, date, target, selected)
         if (chosen is None or str(c) in chosen)
-        and not products.hidden("photometry", inst, date, target, _photometry_run_of_csv(c))
+        and not _fit_curve_hidden(products, inst, date, target, c)
     ]
 
 
@@ -3142,6 +3264,7 @@ def photometry_page(inst: str = "", date: str = "", target: str = "", site: str 
     target_norm_name = _normalize_target_name(route_target, _get_norm_name_overrides(db)) if route_target else ""
     resp = _render(
         "photometry.html",
+        staging_raw_available=staging_imports.raw_inputs_available(inst, date, target, sel_run or "", _CURRENT_USER.get()) if os.environ.get("MUSCAT_STAGING_SOURCE_DB") else None,
         instruments=list(INSTRUMENTS),
         sel_inst=inst, sel_date=date, sel_target=route_target,
         target_norm_name=target_norm_name,
@@ -3275,8 +3398,9 @@ def transit_fit_page(inst: str = "", date: str = "", target: str = "", site: str
         import datetime
         rows = []
         products = _product_visibility(denied)
-        for c in fit.get_csv_lightcurves(inst, date, target):
-            if denied and products.hidden("photometry", inst, date, target, _photometry_run_of_csv(c)):
+        curves = fit.imported_fit_curves(inst, date, target, run)
+        for c in curves or fit.get_csv_lightcurves(inst, date, target):
+            if denied and _fit_curve_hidden(products, inst, date, target, c):
                 continue
             try:
                 mtime = c.stat().st_mtime

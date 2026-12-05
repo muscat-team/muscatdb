@@ -144,7 +144,11 @@ WEB_ENV_FILE="${PULL_DEPLOY_WEB_ENV_FILE:-$DEPLOY_PATH/.web-env}"
 # every authenticated request. It binds 127.0.0.1 and honours the explicit
 # --port (#132); the database path still comes from MUSCAT_DB_PATH in the
 # checkout's .env.
-LAUNCH_CMD="cd '$DEPLOY_PATH' && { [ ! -f '$WEB_ENV_FILE' ] || . '$WEB_ENV_FILE'; } && $UV run muscat-db serve --nginx --port $PORT"
+STAGING_ENV=""
+if [ "$BRANCH" = test ]; then
+  STAGING_ENV="MUSCAT_STAGING_COMMIT=$(git rev-parse --short HEAD) MUSCAT_USER_MAX_RUNNING=1 MUSCAT_LCO_ALLOW_SUBMIT=0 "
+fi
+LAUNCH_CMD="cd '$DEPLOY_PATH' && { [ ! -f '$WEB_ENV_FILE' ] || . '$WEB_ENV_FILE'; } && ${STAGING_ENV}$UV run muscat-db serve --nginx --port $PORT"
 # send-keys only confirms the pane accepted keystrokes, not that anything
 # runs -- and when the pane's sole process *is* the previous uvicorn (the
 # shape every real deploy leaves it in, not a wrapping shell), a Ctrl-C to it

@@ -157,6 +157,7 @@
 </style>
 
 <h1>Transit Fit</h1>
+{% if staging_fit_import %}{% include "staging_import.html" %}{% endif %}
 <p class="page-lede">
   Fit transit light curves for a target with the conda-based timer pipeline, then review the model fit, systematics, and posterior parameters.
 </p>

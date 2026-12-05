@@ -2563,6 +2563,13 @@ def _delete_reduction_files(
     return True, removed, None
 
 
+def _check_staging_frames(inst, date, target, user):
+    from muscat_db.staging_imports import staging_frames_available
+
+    if not staging_frames_available(inst, date, target, user):
+        raise ValueError("All production frames for this target must be authorized and available in staging.")
+
+
 def start_run(
     inst: str,
     date: str,
@@ -2594,6 +2601,12 @@ def start_run(
     err = validate_run_options(opts, inst=inst)
     if err:
         return {"ok": False, "error": err}
+    staging = bool(os.environ.get("MUSCAT_STAGING_SOURCE_DB"))
+    if staging:
+        try:
+            _check_staging_frames(inst, date, target, user_name)
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
     rawdir = raw_data_dir(inst, date)
     if not rawdir.is_dir():
         return {"ok": False, "error": f"raw data not found: {rawdir}"}
@@ -2662,6 +2675,8 @@ def start_run(
         # catalog (#298).
         frames = frames_inputs_param(inst, date, target)
         run_params = {"test_run": test_run, "options": opts, "run_id": run_id, "site": site, "telescope": telescope, "mode": mode, "run_name": run_name}
+        if staging:
+            run_params["staging_frames_required"] = True
         if frames is not None:
             run_params["frames_inputs"] = frames
         run_params_json = json.dumps(run_params, separators=(",", ":"))
@@ -3512,6 +3527,9 @@ def sync_jobs() -> None:
                     continue
                 run_type = "test" if test_run else "full"
                 try:
+                    if p.get("staging_frames_required") or os.environ.get("MUSCAT_STAGING_SOURCE_DB"):
+                        _check_staging_frames(inst, date, target, entry.get("user_name"))
+                        p["frames_inputs"] = frames_inputs_param(inst, date, target)
                     cmd = build_command(inst, date, target, opts, test_run=test_run, run_id=run_id)
                     rdir.mkdir(parents=True, exist_ok=True)
                     _write_run_meta(rdir, inst=inst, date=date, target=target, run_id=run_id, site=site, telescope=telescope, mode=mode, run_name=run_name, run_type=run_type)

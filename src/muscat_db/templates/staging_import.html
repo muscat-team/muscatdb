@@ -1,0 +1,78 @@
+{% set kind = import_kind|default("transit-fits") %}
+{% set label = "reduction" if kind == "photometry" else "fit" %}
+<details class="phot-fold">
+  <summary>Sync from production</summary>
+  <form id="production-fit-search">
+    <label>Production target{% if kind == "ephemeris" %}s (comma-separated){% endif %} <input name="target" required></label>
+    <button type="submit">{{ "Find timings" if kind == "ephemeris" else "Find " ~ label ~ "s" }}</button>
+  </form>
+  <form id="production-fit-import" hidden>
+    <label>{{ "Timing data" if kind == "ephemeris" else "Production " ~ label }} <select name="fit"></select></label>
+    <button type="submit">Import and open</button>
+  </form>
+  <p id="production-fit-status" role="status"></p>
+</details>
+<script>
+(() => {
+  const kind = {{ kind|tojson }};
+  const endpoint = '/api/staging/' + kind;
+  const search = document.getElementById('production-fit-search');
+  const importer = document.getElementById('production-fit-import');
+  const status = document.getElementById('production-fit-status');
+  async function read(url, options) {
+    const response = await fetch(url, options);
+    const body = await response.json();
+    if (!response.ok) throw new Error(body.detail || 'Request failed.');
+    return body;
+  }
+  search.onsubmit = async event => {
+    event.preventDefault();
+    search.querySelector('button').disabled = true;
+    importer.hidden = true;
+    const select = importer.elements.fit;
+    select.replaceChildren();
+    status.textContent = 'Searching…';
+    try {
+      if (kind === 'ephemeris') {
+        const targets = [...new Set(search.elements.target.value.split(',').map(t => t.trim()).filter(Boolean))].sort();
+        const results = [];
+        for (const target of targets) {
+          results.push(await read(endpoint + '?' + new URLSearchParams({target})));
+        }
+        if (results.length && results.slice(1).every(r => r.timings)) {
+          if (results[0].timings) select.add(new Option('Timing measurements', JSON.stringify({targets, run: ''})));
+          for (const run of results[0].runs) {
+            select.add(new Option(targets[0] + ' · ' + run, JSON.stringify({targets, run})));
+          }
+        }
+      } else {
+        const nights = await read('/api/staging/observations?' + new URLSearchParams({target: search.elements.target.value}));
+        for (const night of nights) {
+          const params = {inst: night.instrument, date: night.obsdate, target: night.object};
+          const runs = await read(endpoint + '?' + new URLSearchParams(params));
+          for (const run of runs) {
+            select.add(new Option([params.inst, params.date, run || 'legacy'].join(' · '), JSON.stringify({...params, run})));
+          }
+        }
+      }
+      importer.hidden = select.length === 0;
+      status.textContent = select.length ? '' : 'No importable results found.';
+    } catch (error) { status.textContent = error.message; }
+    finally { search.querySelector('button').disabled = false; }
+  };
+  importer.onsubmit = async event => {
+    event.preventDefault();
+    importer.querySelector('button').disabled = true;
+    status.textContent = 'Importing…';
+    try {
+      const result = await read(endpoint, {
+        method: 'POST', headers: {'Content-Type': 'application/json'}, body: importer.elements.fit.value
+      });
+      location.assign(result.url);
+    } catch (error) {
+      status.textContent = error.message;
+      importer.querySelector('button').disabled = false;
+    }
+  };
+})();
+</script>

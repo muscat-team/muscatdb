@@ -68,10 +68,19 @@ def full_job_cap() -> int:
     return _env_cap("MUSCAT_MAX_FULL_JOBS", 1)
 
 
+def _running_limit(override: int | None) -> int:
+    default = _env_cap("MUSCAT_USER_MAX_RUNNING", _DEFAULT_MAX_RUNNING)
+    if os.environ.get("MUSCAT_STAGING_COMMIT"):
+        # Staging's configured limit also caps existing account and queued-row overrides.
+        if default and (not override or override > default):
+            return default
+    return default if override is None else override
+
+
 def site_defaults() -> UserLimits:
     """The caps a user gets when their row carries no override."""
     return UserLimits(
-        running=_env_cap("MUSCAT_USER_MAX_RUNNING", _DEFAULT_MAX_RUNNING),
+        running=_running_limit(None),
         queued=_env_cap("MUSCAT_USER_MAX_QUEUED", _DEFAULT_MAX_QUEUED),
     )
 
@@ -105,7 +114,7 @@ def limits_for(user_name: str | None) -> UserLimits | None:
         return defaults
     running, queued = row
     return UserLimits(
-        running=defaults.running if running is None else running,
+        running=_running_limit(running),
         queued=defaults.queued if queued is None else queued,
     )
 
@@ -208,6 +217,8 @@ def claim_caps_for_row(entry: dict) -> dict:
         cap = params[RUNNING_CAP_PARAM]
         valid = cap is None or (isinstance(cap, int) and not isinstance(cap, bool) and cap >= UNLIMITED)
         if valid:
+            if os.environ.get("MUSCAT_STAGING_COMMIT"):
+                cap = _running_limit(cap)
             return {"user_name": user_name or None, "max_user_slots": cap if user_name else None}
     return claim_caps(user_name)
 
