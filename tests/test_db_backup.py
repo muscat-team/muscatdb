@@ -26,6 +26,13 @@ def backups(tmp_path, monkeypatch) -> Path:
     return d
 
 
+def test_default_backup_dir_is_independent_of_scratch(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("MUSCAT_TMPDIR", str(tmp_path / "scratch"))
+    monkeypatch.delenv("MUSCAT_DB_BACKUP_DIR", raising=False)
+    assert db_backup.backup_dir() == tmp_path / ".local/share/muscat-db/backups"
+
+
 def _make_db(path: Path, notes: int = 1) -> None:
     conn = sqlite3.connect(str(path))
     conn.executescript(SCHEMA)

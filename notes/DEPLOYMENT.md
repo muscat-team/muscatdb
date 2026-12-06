@@ -216,7 +216,9 @@ commit within 5 minutes. Do the steps in this order.
    the file is live and about 2.6 GB). A backup taken after the merge already
    holds the new schema and cannot show the old one.
    ```bash
-   python3 -c "import sqlite3; s=sqlite3.connect('file:$MUSCAT_DB_PATH?mode=ro',uri=True); d=sqlite3.connect('$HOME/temp/muscat.db.pre-<release>.<date>'); s.backup(d); d.close(); s.close()"
+   backup_dir="${MUSCAT_DB_BACKUP_DIR:-$HOME/.local/share/muscat-db/backups}"
+   mkdir -p "$backup_dir"
+   python3 -c "import sqlite3; s=sqlite3.connect('file:$MUSCAT_DB_PATH?mode=ro',uri=True); d=sqlite3.connect('$backup_dir/muscat.db.pre-<release>.<date>'); s.backup(d); d.close(); s.close()"
    ```
 2. **Merge the release PR (`test` → `main`) with a merge commit**, never a squash,
    once CI is green on the final `test` head. A later push to `test` dismisses the
@@ -656,12 +658,23 @@ Do not run it against the database a live instance is using.
 
 `deploy/nightly.sh run` ends with `muscat-db backup-control-plane` when the checkout has a `.web-env` (production's does; it supplies `MUSCAT_POSTGRES_DSN` for `muscatdb_prod`). It runs after `build-db`, so a Postgres outage alerts on Slack without holding up the catalog rebuild. The dump is `pg_dump --format=custom`, read back with `pg_restore --list` before it replaces anything, and written as `<dbname>.nightly-<stamp>.dump` beside the `muscat.db` snapshots, under the same `MUSCAT_DB_BACKUP_DIR` and `MUSCAT_DB_BACKUP_KEEP` (default 2). The password reaches `pg_dump` through `PGPASSWORD`, never its command line. Log: `logs/pg-backup.log`.
 
+Before deploying the directory change, set `MUSCAT_DB_BACKUP_DIR` to the
+absolute durable path in the environment that starts `deploy/nightly.sh run`.
+SQLite runs before the PostgreSQL step sources `.web-env`. Check that a
+checkout-specific override in that file agrees with the nightly setting.
+Copy the existing nightly snapshots (including integrity markers and forensic
+copies), dumps, and `dedupe-*.log` files from their current directories.
+Keep the originals until a production nightly run writes both a SQLite
+snapshot that passes `PRAGMA integrity_check` and a PostgreSQL dump readable
+with `pg_restore --list` in the new directory.
+
 Restore, with every worker and the `:8001` web app stopped (they hold connections and would write mid-restore):
 
 ```bash
 .venv/bin/python deploy/workers.py --profile prod down
 source ~/.config/muscatdb/pg.env
-pg_restore --clean --if-exists --dbname "${MUSCAT_POSTGRES_DSN%/*}/muscatdb_prod" ~/temp/muscatdb_prod.nightly-<stamp>.dump
+backup_dir="${MUSCAT_DB_BACKUP_DIR:-$HOME/.local/share/muscat-db/backups}"
+pg_restore --clean --if-exists --dbname "${MUSCAT_POSTGRES_DSN%/*}/muscatdb_prod" "$backup_dir/muscatdb_prod.nightly-<stamp>.dump"
 ```
 
 Jobs that ran after the dump was taken are missing from the restored `jobs` table; their run directories on NFS are untouched.
@@ -836,7 +849,7 @@ the step name and the end of `logs/build-db.log`.
   clean snapshot merely because a rebuild completed.
 - **Anything else** is damage. The copy is kept as
   `muscat.db.nightly-<stamp>.sqlite.INTEGRITY-FAILED` in `$MUSCAT_DB_BACKUP_DIR`
-  (default `~/temp`). Nothing was changed, but no rebuild will run until the file
+  (default `~/.local/share/muscat-db/backups`). Nothing was changed, but no rebuild will run until the file
   is sound.
 
 ### A slow run is not a hung run
