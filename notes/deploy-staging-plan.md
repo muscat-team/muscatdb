@@ -651,15 +651,20 @@ automatically on every push to their branch. #26 and #131 are closed.
 
 ### Recovery after a reboot or web-process exit (#483)
 
-The production and staging deploy polls each take a lock in their checkout’s
+The production and staging deploy polls each take a lock in their checkout's
 `logs/` directory. If the checkout matches its last verified SHA and its
 loopback port refuses a connection, the poll starts the installed web command
-in the configured tmux session and waits for `/healthz`. This path works
-offline. The checkout’s virtual environment, web settings and configured
+in the configured tmux session and waits for `/healthz`. Recovery kills no
+pane: it creates the session if it is missing, otherwise it opens a new window
+in it. Git network calls time out after `PULL_DEPLOY_GIT_TIMEOUT_S` (120 s), so
+a stalled remote cannot hold the lock and block recovery. This path works
+offline. The checkout's virtual environment, web settings and configured
 database must already be available. A failed recovery is retried by the next
 five-minute poll. Recovery alerts report the outage and the return to health.
 
-A slow web response alone does not trigger recovery. To verify on staging
+A slow web response alone does not trigger recovery. Before deliberately
+stopping a web server for maintenance, comment out its cron line, or the next
+poll starts it again. To verify on staging
 after deployment, stop the staging session during an agreed interruption.
 Within one poll, check port 8003, the authenticated staging GUI and its
 database. At the next planned reboot, repeat the checks for both environments.
