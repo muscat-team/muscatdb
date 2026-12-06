@@ -145,7 +145,14 @@ if not path.is_file() or not os.access(path, os.R_OK) or not path.stat().st_size
 PYTHON
 )
 
-relaunch() {
+# A tmux server started here keeps this environment for every later pane, so
+# the lock and re-exec guards must not reach it: a manual run from inside that
+# server would otherwise skip the lock and the deploy gate.
+tmux_clean() {
+  env -u PULL_DEPLOY_LOCKED -u PULL_DEPLOY_REEXECED tmux "$@"
+}
+
+launch_cmd() {
   # The launch command carries its own cd, since it runs inside the pane, not
   # this script's shell.
   #
@@ -160,9 +167,29 @@ relaunch() {
   # every authenticated request. It binds 127.0.0.1 and honours the explicit
   # --port (#132); the database path still comes from MUSCAT_DB_PATH in the
   # checkout's .env.
-  local LAUNCH_CMD="cd '$DEPLOY_PATH' && { [ ! -f '$WEB_ENV_FILE' ] || . '$WEB_ENV_FILE'; } && $1 serve --nginx --port $PORT"
-  tmux respawn-pane -k -t "$TMUX_SESSION" "$LAUNCH_CMD" || \
-    tmux new-session -d -s "$TMUX_SESSION" -c "$DEPLOY_PATH" "$LAUNCH_CMD"
+  printf '%s' "cd '$DEPLOY_PATH' && { [ ! -f '$WEB_ENV_FILE' ] || . '$WEB_ENV_FILE'; } && $1 serve --nginx --port $PORT"
+}
+
+# Deploy: replace whatever runs in the session's pane with the new release.
+relaunch() {
+  local cmd
+  cmd="$(launch_cmd "$1")"
+  tmux_clean respawn-pane -k -t "$TMUX_SESSION" "$cmd" || \
+    tmux_clean new-session -d -s "$TMUX_SESSION" -c "$DEPLOY_PATH" "$cmd"
+}
+
+# Recovery: nothing listens on the port, so kill nothing. The app's own pane
+# closes when the app exits, so a session that still exists holds someone
+# else's pane (a shell, a maintenance command); start the app in a new window
+# beside it.
+start_missing() {
+  local cmd
+  cmd="$(launch_cmd "$1")"
+  if tmux_clean has-session -t "=$TMUX_SESSION" 2>/dev/null; then
+    tmux_clean new-window -d -t "=$TMUX_SESSION:" -c "$DEPLOY_PATH" "$cmd"
+  else
+    tmux_clean new-session -d -s "$TMUX_SESSION" -c "$DEPLOY_PATH" "$cmd"
+  fi
 }
 
 if [ "${PULL_DEPLOY_REEXECED:-0}" != "1" ]; then
@@ -170,7 +197,7 @@ if [ "${PULL_DEPLOY_REEXECED:-0}" != "1" ]; then
   LAST_GOOD_SHA="$(cat "$LAST_GOOD_SHA_FILE" 2>/dev/null || true)"
   if [ -n "$LAST_GOOD_SHA" ] && [ "$HEAD_SHA" = "$LAST_GOOD_SHA" ] && port_refused; then
     report_recovery down "Web listener absent. Attempting local recovery."
-    if ! recovery_inputs_ready || ! relaunch "'$DEPLOY_PATH/.venv/bin/muscat-db'" || ! wait_for_healthy; then
+    if ! recovery_inputs_ready || ! start_missing "'$DEPLOY_PATH/.venv/bin/muscat-db'" || ! wait_for_healthy; then
       echo "Recovery failed for $BRANCH on port $PORT. Will retry on the next poll." >&2
       exit 1
     fi

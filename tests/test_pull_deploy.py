@@ -435,7 +435,10 @@ def test_launch_sources_optional_web_env_file_at_launch_time(deploy_env, tmp_pat
     assert f"[ ! -f '{web_env}' ] || . '{web_env}'" in launch
 
 
-def test_recovers_verified_checkout_offline(deploy_env, tmp_path):
+@pytest.fixture
+def recovery_env(deploy_env, tmp_path):
+    """A verified checkout with no listener and an unreachable origin, driven
+    through a private real tmux server so pane and window state is genuine."""
     import shutil
     import sys
     import uuid
@@ -451,7 +454,6 @@ def test_recovers_verified_checkout_offline(deploy_env, tmp_path):
     socket_name = "recover-" + uuid.uuid4().hex
     _write_stub(deploy_env["bin_dir"] / "tmux", deploy_env["tmux_marker"],
                 f'exec "{tmux}" -L "{socket_name}" -f /dev/null "$@"\n')
-    port = str(_free_port())
     (checkout / ".web-env").write_text("export INSTANCE=staging\n")
     bindir = checkout / ".venv/bin"
     bindir.mkdir(parents=True)
@@ -459,13 +461,18 @@ def test_recovers_verified_checkout_offline(deploy_env, tmp_path):
     python.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
     python.chmod(0o755)
     (checkout / ".env").write_text("MUSCAT_DB_PATH=staging.db\n")
-    # On the first boot poll the required database mount is still absent.
-    missing = _run(deploy_env, port=port)
-    assert missing.returncode != 0
-    assert "Recovery database is missing" in missing.stderr
-    assert not deploy_env["tmux_marker"].exists()
-    (checkout / "staging.db").write_bytes(b"mounted")
-    server = bindir / "muscat-db"
+
+    def real_tmux(*args):
+        return subprocess.run([tmux, "-L", socket_name, "-f", "/dev/null", *args],
+                              capture_output=True, text=True)
+
+    yield {**deploy_env, "port": str(_free_port()), "bindir": bindir, "tmux": real_tmux}
+    real_tmux("kill-server")
+
+
+def _install_fake_server(recovery_env):
+    (recovery_env["checkout"] / "staging.db").write_bytes(b"mounted")
+    server = recovery_env["bindir"] / "muscat-db"
     server.write_text(
         "#!/usr/bin/env python3\n"
         "import http.server, os, sys\n"
@@ -478,17 +485,47 @@ def test_recovers_verified_checkout_offline(deploy_env, tmp_path):
         "http.server.HTTPServer(('127.0.0.1', int(sys.argv[4])), Handler).serve_forever()\n"
     )
     server.chmod(0o755)
-    try:
-        result = _run(deploy_env, port=port)
-        assert result.returncode == 0, result.stderr
-        calls = deploy_env["tmux_marker"].read_text()
-        assert "new-session" in calls
-        assert not deploy_env["uv_marker"].exists()
-        # A healthy listener survives the next poll even if origin is offline.
-        assert _run(deploy_env, port=port).returncode != 0
-        assert deploy_env["tmux_marker"].read_text() == calls
-    finally:
-        subprocess.run([tmux, "-L", socket_name, "kill-server"], capture_output=True)
+
+
+def test_recovers_verified_checkout_offline(recovery_env):
+    deploy_env, port = recovery_env, recovery_env["port"]
+    # On the first boot poll the required database mount is still absent.
+    missing = _run(deploy_env, port=port)
+    assert missing.returncode != 0
+    assert "Recovery database is missing" in missing.stderr
+    assert not deploy_env["tmux_marker"].exists()
+    _install_fake_server(recovery_env)
+    result = _run(deploy_env, port=port)
+    assert result.returncode == 0, result.stderr
+    calls = deploy_env["tmux_marker"].read_text()
+    assert "new-session" in calls
+    assert not deploy_env["uv_marker"].exists()
+    # A healthy listener survives the next poll even if origin is offline.
+    assert _run(deploy_env, port=port).returncode != 0
+    assert deploy_env["tmux_marker"].read_text() == calls
+
+
+def test_recovery_keeps_live_panes_in_an_existing_session(recovery_env):
+    """After the app's pane exits, the session can survive with someone's shell
+    in another pane. Recovery must start the app beside it, not kill it."""
+    _install_fake_server(recovery_env)
+    recovery_env["tmux"]("new-session", "-d", "-s", "test-session", "sleep 300")
+    result = _run(recovery_env, port=recovery_env["port"])
+    assert result.returncode == 0, result.stderr
+    panes = recovery_env["tmux"]("list-panes", "-s", "-t", "test-session",
+                                 "-F", "#{pane_current_command}").stdout.split()
+    assert "sleep" in panes
+    assert len(panes) == 2
+
+
+def test_recovery_does_not_leak_guard_variables_into_tmux(recovery_env):
+    """A tmux server started by the poll must not carry the lock and re-exec
+    guards, or a manual run from inside it would skip the lock and the gate."""
+    _install_fake_server(recovery_env)
+    assert _run(recovery_env, port=recovery_env["port"]).returncode == 0
+    env = recovery_env["tmux"]("show-environment", "-g").stdout
+    assert "PULL_DEPLOY_LOCKED=" not in env
+    assert "PULL_DEPLOY_REEXECED=" not in env
 
 
 def test_busy_listener_survives_poll(deploy_env):
