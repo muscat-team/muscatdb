@@ -2978,11 +2978,19 @@ def _log_quiescent(log_path_: Path, now: float) -> bool:
 
 
 def _resolve_job_state(job: "Job", now: float | None = None) -> tuple[str, int | None, bool]:
+    """Resolve a job's state, finishing a partly reduced run as done (#452).
+
+    prose2's per-band record is read once, when the job goes terminal, and
+    kept in ``job.partial_warning``. The state, the saved row and the status
+    response all use that one read, so they cannot disagree if the record
+    changes afterwards.
+    """
+    resolved = job.state in ("done", "error", "cancelled") and job.returncode is not None
     state, rc, is_terminal = jobs.resolve_job_state(job, _finalize_config(), now)
-    if is_terminal and state == "error" and _partial_warning(
-        job.log_path, job.inst, job.date, job.target, job.run_id
-    ):
-        state = "done"  # Some bands reduced: done with a warning (#452).
+    if is_terminal and not resolved and state == "error":
+        job.partial_warning = _partial_warning(job.log_path, job.inst, job.date, job.target, job.run_id)
+        if job.partial_warning:
+            state = "done"
     return state, rc, is_terminal
 
 
@@ -3125,7 +3133,7 @@ def job_status(inst: str, date: str, target: str, run_id: str = "") -> dict:
     elif state == "done":
         warnings, error_desc = _status_warnings(
             state,
-            _done_warnings(job_log, _partial_warning(job_log, job.inst, job.date, job.target, job.run_id)),
+            _done_warnings(job_log, job.partial_warning),
         )
     return {
         "state": state,
@@ -3382,12 +3390,8 @@ def sync_jobs() -> None:
                 continue
 
             error_desc = ""
-            warning = ""
-            partial = ""
-            if persist_state == "done":
-                partial = _partial_warning(job.log_path, job.inst, job.date, job.target, job.run_id)
-                warning = _done_warnings(job.log_path, partial)
-            # Reached only if the record changed after _resolve_job_state read it.
+            partial = job.partial_warning
+            warning = _done_warnings(job.log_path, partial) if persist_state == "done" else ""
             if persist_state == "done" and _log_has_partial_failure(job.log_path) and not partial:
                 persist_state = "error"
                 job.state = "error"

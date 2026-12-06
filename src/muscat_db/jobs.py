@@ -209,6 +209,8 @@ class PipelineJob:
     telescope: str = ""
     mode: str = ""
     run_name: str = ""
+    # Photometry only: the per-band warning read when the job went terminal.
+    partial_warning: str = ""
 
 
 def count_running_full(registry: dict[str, PipelineJob]) -> int:

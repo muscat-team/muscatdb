@@ -2130,25 +2130,14 @@ class TestPartialRun:
         finally:
             self._clear_jobs()
 
-    def test_record_lost_before_saving_is_an_error_despite_a_gaia_warning(self, monkeypatch, tmp_path):
-        # The record is read once to resolve the state and again to save it. If
-        # it is gone by then, the Gaia warning alone must not keep the run done.
-        self._finished_job(monkeypatch, tmp_path, NO_GAIA_LINE + PARTIAL_LINE)
+    def _record_read_once(self, monkeypatch):
+        # The record is there for the first read and gone for any later one.
         answers = iter([self.WARNING])
         monkeypatch.setattr(phot, "_partial_warning", lambda *a: next(answers, ""))
-        try:
-            saves = self._sync(monkeypatch)
-            assert saves[-1]["state"] == "error"
-        finally:
-            self._clear_jobs()
 
-    def test_record_lost_after_the_save_decision_keeps_both_warnings(self, monkeypatch, tmp_path):
-        # The record is there when the state is resolved and when the save is
-        # decided, then gone. The row is saved done, so it must still name the
-        # failed band, from the read that decided it.
+    def test_saved_row_uses_the_read_that_decided_the_state(self, monkeypatch, tmp_path):
         self._finished_job(monkeypatch, tmp_path, NO_GAIA_LINE + PARTIAL_LINE)
-        answers = iter([self.WARNING, self.WARNING])
-        monkeypatch.setattr(phot, "_partial_warning", lambda *a: next(answers, ""))
+        self._record_read_once(monkeypatch)
         try:
             saves = self._sync(monkeypatch)
             assert saves[-1]["state"] == "done"
@@ -2156,10 +2145,42 @@ class TestPartialRun:
         finally:
             self._clear_jobs()
 
+    def test_status_uses_the_read_that_decided_the_state(self, monkeypatch, tmp_path):
+        self._finished_job(monkeypatch, tmp_path)
+        self._record_read_once(monkeypatch)
+        try:
+            for _poll in range(2):
+                s = phot.job_status(INST, DATE, TARGET)
+                assert (s["state"], s["returncode"]) == ("done", 3)
+                assert s["warnings"] == [self.WARNING]
+                assert s["error_desc"] == ""
+        finally:
+            self._clear_jobs()
+
+    def test_status_then_save_agree_when_the_record_is_gone(self, monkeypatch, tmp_path):
+        self._finished_job(monkeypatch, tmp_path)
+        self._record_read_once(monkeypatch)
+        try:
+            assert phot.job_status(INST, DATE, TARGET)["warnings"] == [self.WARNING]
+            saves = self._sync(monkeypatch)
+            assert (saves[-1]["state"], saves[-1]["error_desc"]) == ("done", self.WARNING)
+        finally:
+            self._clear_jobs()
+
+    def test_finished_error_job_is_not_read_again(self, monkeypatch, tmp_path):
+        self._finished_job(monkeypatch, tmp_path, write=False)
+        reads = []
+        monkeypatch.setattr(phot, "_partial_warning", lambda *a: reads.append(a) or "")
+        try:
+            for _poll in range(3):
+                assert phot.job_status(INST, DATE, TARGET)["state"] == "error"
+            assert len(reads) == 1
+        finally:
+            self._clear_jobs()
+
     def test_lost_parent_record_lost_after_the_decision_keeps_both_warnings(self, monkeypatch, tmp_path):
         _rdir, row = self._lost_parent_row(monkeypatch, tmp_path, NO_GAIA_LINE + PARTIAL_LINE)
-        answers = iter([self.WARNING])
-        monkeypatch.setattr(phot, "_partial_warning", lambda *a: next(answers, ""))
+        self._record_read_once(monkeypatch)
         saves = self._sync(monkeypatch, [row])
         assert saves[-1]["state"] == "done"
         assert saves[-1]["error_desc"] == f"{self.WARNING}. {phot.NO_GAIA_WARNING}"
