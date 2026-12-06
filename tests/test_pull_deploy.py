@@ -53,13 +53,13 @@ def _free_port() -> int:
 
 
 @contextlib.contextmanager
-def _healthy_server():
+def _healthy_server(status=200):
     """A minimal HTTP server standing in for uvicorn's real /healthz -- bound
     for the duration of the `with` block so the script's health-check curl
     gets a real 200 back."""
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
-            self.send_response(200)
+            self.send_response(status)
             self.end_headers()
 
         def log_message(self, *_a):
@@ -155,7 +155,8 @@ def _run(env, branch="main", session="test-session", port="9999", env_extra=None
 
 
 def test_noop_when_local_matches_remote(deploy_env):
-    result = _run(deploy_env)
+    with _healthy_server() as port:
+        result = _run(deploy_env, port=str(port))
 
     assert result.returncode == 0
     assert not deploy_env["uv_marker"].exists()
@@ -384,12 +385,14 @@ def test_failed_health_check_does_not_advance_marker_so_next_poll_retries(deploy
     _git("commit", "-m", "v2", cwd=deploy_env["seed"])
     _git("push", "origin", "main", cwd=deploy_env["seed"])
 
-    # Run 1: relaunch "succeeds" at the tmux level, but nothing answers the
-    # health check.
-    result1 = _run(deploy_env, session="test-session", port=str(_free_port()))
+    # Run 1: the existing listener accepts connections but fails /healthz.
+    marker_file.parent.mkdir(exist_ok=True)
+    marker_file.write_text(old_head + "\n")
+    with _healthy_server(status=503) as port:
+        result1 = _run(deploy_env, session="test-session", port=str(port))
     assert result1.returncode != 0
 
-    assert marker_file.exists(), "bootstrap must still record the pre-deploy HEAD"
+    assert marker_file.exists()
     assert marker_file.read_text().strip() == old_head, (
         "a failed health check must not advance the marker past the last "
         "verified-good deploy"
@@ -430,3 +433,107 @@ def test_launch_sources_optional_web_env_file_at_launch_time(deploy_env, tmp_pat
     launch = deploy_env["tmux_marker"].read_text()
     # Guarded: a missing file is skipped rather than aborting the launch.
     assert f"[ ! -f '{web_env}' ] || . '{web_env}'" in launch
+
+
+def test_recovers_verified_checkout_offline(deploy_env, tmp_path):
+    import shutil
+    import sys
+    import uuid
+
+    tmux = shutil.which("tmux")
+    if not tmux:
+        pytest.skip("tmux is required for the recovery integration test")
+    checkout = deploy_env["checkout"]
+    (checkout / "logs").mkdir(exist_ok=True)
+    marker = checkout / "logs/pull-deploy-last-good-sha"
+    marker.write_text(_head_sha(checkout) + "\n")
+    _git("remote", "set-url", "origin", str(tmp_path / "unavailable"), cwd=checkout)
+    socket_name = "recover-" + uuid.uuid4().hex
+    _write_stub(deploy_env["bin_dir"] / "tmux", deploy_env["tmux_marker"],
+                f'exec "{tmux}" -L "{socket_name}" -f /dev/null "$@"\n')
+    port = str(_free_port())
+    (checkout / ".web-env").write_text("export INSTANCE=staging\n")
+    bindir = checkout / ".venv/bin"
+    bindir.mkdir(parents=True)
+    python = bindir / "python"
+    python.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+    python.chmod(0o755)
+    (checkout / ".env").write_text("MUSCAT_DB_PATH=staging.db\n")
+    # On the first boot poll the required database mount is still absent.
+    missing = _run(deploy_env, port=port)
+    assert missing.returncode != 0
+    assert "Recovery database is missing" in missing.stderr
+    assert not deploy_env["tmux_marker"].exists()
+    (checkout / "staging.db").write_bytes(b"mounted")
+    server = bindir / "muscat-db"
+    server.write_text(
+        "#!/usr/bin/env python3\n"
+        "import http.server, os, sys\n"
+        "assert os.environ['INSTANCE'] == 'staging'\n"
+        "assert sys.argv[1:4] == ['serve', '--nginx', '--port']\n"
+        "class Handler(http.server.BaseHTTPRequestHandler):\n"
+        " def do_GET(self):\n"
+        "  self.send_response(200 if self.path == '/healthz' else 404)\n"
+        "  self.end_headers()\n"
+        "http.server.HTTPServer(('127.0.0.1', int(sys.argv[4])), Handler).serve_forever()\n"
+    )
+    server.chmod(0o755)
+    try:
+        result = _run(deploy_env, port=port)
+        assert result.returncode == 0, result.stderr
+        calls = deploy_env["tmux_marker"].read_text()
+        assert "new-session" in calls
+        assert not deploy_env["uv_marker"].exists()
+        # A healthy listener survives the next poll even if origin is offline.
+        assert _run(deploy_env, port=port).returncode != 0
+        assert deploy_env["tmux_marker"].read_text() == calls
+    finally:
+        subprocess.run([tmux, "-L", socket_name, "kill-server"], capture_output=True)
+
+
+def test_busy_listener_survives_poll(deploy_env):
+    checkout = deploy_env["checkout"]
+    (checkout / "logs").mkdir()
+    (checkout / "logs/pull-deploy-last-good-sha").write_text(_head_sha(checkout))
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()  # TCP works, but no HTTP request is ever answered.
+        result = _run(deploy_env, port=str(listener.getsockname()[1]))
+    assert result.returncode == 0, result.stderr
+    assert not deploy_env["tmux_marker"].exists()
+
+
+def test_overlapping_poll_skips_checkout(deploy_env):
+    import fcntl
+
+    logs = deploy_env["checkout"] / "logs"
+    logs.mkdir()
+    (logs / "pull-deploy-last-good-sha").write_text(_head_sha(deploy_env["checkout"]))
+    with (logs / "pull-deploy.lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        assert _run(deploy_env, port=str(_free_port())).returncode == 0
+    assert not deploy_env["tmux_marker"].exists()
+
+
+def test_failed_recovery_alerts_once_and_clears_when_healthy(deploy_env, tmp_path):
+    logs = deploy_env["checkout"] / "logs"
+    logs.mkdir()
+    (logs / "pull-deploy-last-good-sha").write_text(_head_sha(deploy_env["checkout"]))
+    hook = tmp_path / "webhook"
+    hook.write_text("https://example.invalid/hook")
+    calls = tmp_path / "posts"
+    stub = deploy_env["bin_dir"] / "curl"
+    stub.write_text(
+        '#!/bin/sh\ncase "$*" in *example.invalid*) echo "$*" >> '
+        f'"{calls}"; exit 0;; esac\nexec /usr/bin/curl "$@"\n'
+    )
+    stub.chmod(0o755)
+    env = {"SLACK_WEBHOOK_FILE": str(hook)}
+    port = str(_free_port())
+    for _ in range(2):
+        assert _run(deploy_env, port=port, env_extra=env).returncode != 0
+    assert len(calls.read_text().splitlines()) == 1
+    with _healthy_server() as healthy_port:
+        for _ in range(2):
+            assert _run(deploy_env, port=str(healthy_port), env_extra=env).returncode == 0
+    assert len(calls.read_text().splitlines()) == 2

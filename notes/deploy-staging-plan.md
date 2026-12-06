@@ -647,3 +647,19 @@ automatically on every push to their branch. #26 and #131 are closed.
 **Live-verification reminders:** after deploy the server runs via bare `uvicorn`
 (no `--reload`); HTML/JS changes need a server restart to show. Server runs in tmux
 `muscatdbgui` (prod) / `muscatdb-test` (staging).
+
+
+### Recovery after a reboot or web-process exit (#483)
+
+The production and staging deploy polls each take a lock in their checkout’s
+`logs/` directory. If the checkout matches its last verified SHA and its
+loopback port refuses a connection, the poll starts the installed web command
+in the configured tmux session and waits for `/healthz`. This path works
+offline. The checkout’s virtual environment, web settings and configured
+database must already be available. A failed recovery is retried by the next
+five-minute poll. Recovery alerts report the outage and the return to health.
+
+A slow web response alone does not trigger recovery. To verify on staging
+after deployment, stop the staging session during an agreed interruption.
+Within one poll, check port 8003, the authenticated staging GUI and its
+database. At the next planned reboot, repeat the checks for both environments.
