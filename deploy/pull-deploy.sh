@@ -128,6 +128,7 @@ wait_for_healthy() {
 }
 
 WEB_ENV_FILE="${PULL_DEPLOY_WEB_ENV_FILE:-$DEPLOY_PATH/.web-env}"
+GIT_TIMEOUT_S="${PULL_DEPLOY_GIT_TIMEOUT_S:-120}"
 
 recovery_inputs_ready() (
   # An absent database mount must not turn into a newly created SQLite DB.
@@ -214,7 +215,9 @@ if [ "${PULL_DEPLOY_REEXECED:-0}" != "1" ]; then
      curl -fsS -m 2 "http://127.0.0.1:$PORT/healthz" >/dev/null 2>&1; then
     report_recovery up "Local web service recovered."
   fi
-  REMOTE_SHA="$(git ls-remote origin "refs/heads/$BRANCH" | cut -f1)"
+  # A stalled network call would hold the lock, and every later poll,
+  # including local recovery, would skip silently. Fail (and alert) instead.
+  REMOTE_SHA="$(timeout "$GIT_TIMEOUT_S" git ls-remote origin "refs/heads/$BRANCH" | cut -f1)"
   [ -n "$REMOTE_SHA" ] || { echo "could not resolve origin/$BRANCH via ls-remote" >&2; notify_slack_failure 1; }
 
   if [ "$LAST_GOOD_SHA" = "$REMOTE_SHA" ] && [ "$HEAD_SHA" = "$REMOTE_SHA" ]; then
@@ -222,7 +225,7 @@ if [ "${PULL_DEPLOY_REEXECED:-0}" != "1" ]; then
   fi
 
   echo "$(date -u '+%Y-%m-%d %H:%M:%S UTC') deploying $BRANCH: $LAST_GOOD_SHA -> $REMOTE_SHA"
-  git fetch origin "$BRANCH"
+  timeout "$GIT_TIMEOUT_S" git fetch origin "$BRANCH"
   git reset --hard "origin/$BRANCH"
 
   # git reset --hard just rewrote this script's own bytes on disk -- it is

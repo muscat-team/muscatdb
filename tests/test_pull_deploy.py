@@ -528,6 +528,27 @@ def test_recovery_does_not_leak_guard_variables_into_tmux(recovery_env):
     assert "PULL_DEPLOY_REEXECED=" not in env
 
 
+def test_stalled_remote_fails_instead_of_holding_the_lock(deploy_env):
+    """A hung git network call would hold the lock indefinitely, and every
+    later poll, including local recovery, would exit 0 without a word."""
+    real_git = subprocess.run(["bash", "-c", "command -v git"], capture_output=True,
+                              text=True, check=True).stdout.strip()
+    stub = deploy_env["bin_dir"] / "git"
+    stub.write_text(
+        '#!/usr/bin/env bash\n'
+        'case "$1" in ls-remote|fetch) exec sleep 60;; esac\n'
+        f'exec "{real_git}" "$@"\n'
+    )
+    stub.chmod(0o755)
+    _git("commit", "--allow-empty", "-m", "v2", cwd=deploy_env["seed"])
+    _git("push", "origin", "main", cwd=deploy_env["seed"])
+    with _healthy_server() as port:
+        result = _run(deploy_env, port=str(port),
+                      env_extra={"PULL_DEPLOY_GIT_TIMEOUT_S": "1"})
+    assert result.returncode != 0
+    assert "FAILED" in result.stderr
+
+
 def test_busy_listener_survives_poll(deploy_env):
     checkout = deploy_env["checkout"]
     (checkout / "logs").mkdir()
