@@ -140,7 +140,7 @@ def phot_drain(tmp_path, monkeypatch, jobs_db, launched):
     get_job_store().enqueue(
         type_="photometry", inst=INST, date=DATE, target=TARGET, started_at=1.0,
         run_type="full", params=json.dumps({"test_run": False, "options": {}}),
-        user_name=USER,
+        run_id="default", user_name=USER,
     )
     yield _spy(monkeypatch, phot)
     _close(phot._JOBS)
@@ -306,3 +306,35 @@ def test_worker_drain_claims_with_the_cap_the_row_carries_without_the_catalog(
 
     assert spy.claims == [{"user_name": USER, "max_user_slots": 3, "pending_key": row_key}]
     assert len(launched) == 1
+
+
+@pytest.mark.parametrize("override", [0, 4])
+def test_staging_dispatch_across_pipelines(
+    jobs_db, phot_drain, fit_drain, launched, monkeypatch, override,
+):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    monkeypatch.setenv("MUSCAT_STAGING_COMMIT", "123abcd")
+    job_limits.set_limits(str(jobs_db), USER, running=override)
+    start = Barrier(2)
+
+    def drain(sync):
+        start.wait(timeout=10)
+        sync()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        list(pool.map(drain, [phot.sync_jobs, fit.sync_jobs]))
+
+    rows = database.get_persisted_jobs()
+    assert sorted(row["state"] for row in rows) == ["pending", "running"]
+    assert len(launched) == 1
+    waiting = next(row for row in rows if row["state"] == "pending")
+    pipeline = waiting["type"]
+    get_job_store().enqueue(
+        type_=pipeline, inst=INST, date=DATE, target="Other", started_at=2.0,
+        run_type="full", run_id=waiting["run_id"], params=waiting["params"], user_name="bob",
+    )
+    _MODULES[pipeline].sync_jobs()
+    assert [row["user_name"] for row in get_job_store().pending(pipeline)] == [USER]
+    assert len(launched) == 2

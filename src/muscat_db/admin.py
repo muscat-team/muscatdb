@@ -57,6 +57,10 @@ def state(actor: str = Depends(require_admin)):
 
 @router.post("/change")
 def change(body: Change, actor: str = Depends(require_admin)):
+    from muscat_db import staging_access
+
+    if staging_access.configured():
+        raise HTTPException(403, "Staging mirrors production access. Make access changes in production.")
     try:
         with get_conn(db_path()) as conn:
             conn.execute("BEGIN IMMEDIATE")

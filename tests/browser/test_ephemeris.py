@@ -274,6 +274,23 @@ def test_ttv_amplitude_matches_planet_letters_case_insensitively(page):
     assert ini['a_cb'] == pytest.approx(1 / 1440, rel=5e-3)
 
 
+def test_open_imported_harmonic_snapshot_excludes_unlisted_fit(page, live_server, request):
+    import shutil
+    from muscat_db import ttv_fit
+
+    run = ttv_fit.ttv_output_dir("TOI1000", "production_snapshot")
+    assert run.is_relative_to(live_server.root)
+    run.mkdir(parents=True)
+    request.addfinalizer(lambda: shutil.rmtree(run))
+    (run / "fit_stats.json").write_text('{"converged": true}')
+    (run / "meta.yaml").write_text("options: {input_snapshot: {imported_selection: true, checked_datasets: {}}}")
+    page.goto("/ephemeris?targets=TOI1000&run=production_snapshot")
+    expect(page.locator("#ttv-outputs-container")).to_contain_text("production_snapshot")
+    checkbox = page.locator(".dataset-checkbox")
+    expect(checkbox).to_have_count(1)
+    expect(checkbox).not_to_be_checked()
+
+
 def test_harmonic_warning_follows_selected_run(page, live_server, request):
     import json
     from muscat_db import ttv_fit

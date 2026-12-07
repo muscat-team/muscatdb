@@ -65,6 +65,21 @@ def test_zero_override_means_unlimited_not_default(db):
     assert job_limits.limits_for("ann") == UserLimits(running=0, queued=0)
 
 
+@pytest.mark.parametrize("override", [0, 4])
+def test_staging_caps_launch_and_preexisting_queued_rows(db, monkeypatch, override):
+    from muscat_db import database
+
+    monkeypatch.setenv("MUSCAT_STAGING_COMMIT", "123abcd")
+    job_limits.set_limits(db, "ann", running=override, queued=8)
+    assert job_limits.claim_caps("ann")["max_user_slots"] == 1
+    assert job_limits.enqueue_caps("ann")["max_queued"] == 8
+
+    monkeypatch.setattr(database, "catalog_allowed", lambda: False)
+    for params in ('{"user_running_cap": 0}', '{"user_running_cap": 4}', '{"user_running_cap": null}', '{}'):
+        row = {"user_name": "ann", "params": params}
+        assert job_limits.claim_caps_for_row(row)["max_user_slots"] == 1
+
+
 def test_reset_clears_the_overrides(db):
     job_limits.set_limits(db, "ann", running=4, queued=9)
     assert job_limits.set_limits(db, "ann", reset=True) == UserLimits(running=1, queued=5)

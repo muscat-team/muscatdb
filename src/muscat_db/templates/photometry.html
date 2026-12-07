@@ -73,6 +73,9 @@
 </style>
 
 <h1>Photometry</h1>
+{% if staging_photometry_import %}{% with import_kind="photometry" %}{% include "staging_import.html" %}{% endwith %}{% endif %}
+{% if staging_raw_available is not none and staging_raw_available is defined %}<p>FITS inputs for a rerun: {{ "available" if staging_raw_available else "unavailable or incomplete" }}.</p>{% endif %}
+
 <p class="page-lede">
   Browse reduced photometry products for a target, and configure and launch new reductions with the prose pipeline.
 </p>

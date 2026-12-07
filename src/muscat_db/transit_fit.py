@@ -494,6 +494,28 @@ def get_csv_lightcurves(inst: str, date: str, target: str) -> list[pathlib.Path]
     return sorted(csvs, key=lambda p: (p.name, str(p.parent)))
 
 
+def imported_fit_curves(inst, date, target, run):
+    """Resolve only curves recorded in this staging snapshot."""
+    if not os.environ.get("MUSCAT_STAGING_SOURCE_DB") or not re.fullmatch(r"production-[0-9a-f]{20}", run or ""):
+        return []
+    directory = fit_output_dir(inst, date, target, run)
+    try:
+        files = json.loads((directory / "production-import.json").read_text())["files"]
+    except (OSError, ValueError, KeyError):
+        return []
+    return [directory / name for name in files if pathlib.Path(name).name == name
+            and name.lower().endswith(".csv") and (directory / name).is_file()
+            and not (directory / name).is_symlink()]
+
+
+def fit_curve_candidates(inst, date, target, selected):
+    curves = get_csv_lightcurves(inst, date, target)
+    if selected and os.environ.get("MUSCAT_STAGING_SOURCE_DB"):
+        for run in {pathlib.Path(p).parent.name for p in selected if isinstance(p, str)}:
+            curves = [*curves, *imported_fit_curves(inst, date, target, run)]
+    return curves
+
+
 def get_target_parameters(target_name: str) -> dict:
     """Retrieve default stellar and planetary parameters from the catalog."""
     params = {
@@ -2027,7 +2049,7 @@ def compute_logp(inst: str, date: str, target: str, options: dict, selected_csvs
     if err:
         return {"ok": False, "error": err}
 
-    csvs = get_csv_lightcurves(inst, date, target)
+    csvs = fit_curve_candidates(inst, date, target, selected_csvs)
     if not csvs:
         return {"ok": False, "error": "No photometry CSV lightcurves found for this target."}
     if selected_csvs is not None:
@@ -2123,9 +2145,13 @@ def _write_fit_product(
 
     # Pinned, so the fit stays tied to the photometry it consumed even if a
     # run of that name is replaced later (#325).
-    inputs = pin_product_inputs([
-        product_record.lightcurve_input(inst, date, target, c, runs_root) for c in csvs
-    ])
+    entries = []
+    for curve in csvs:
+        entry = product_record.lightcurve_input(inst, date, target, curve, runs_root)
+        if curve in imported_fit_curves(inst, date, target, curve.parent.name):
+            entry.update(level="transit_fit", run_id=curve.parent.name)
+        entries.append(entry)
+    inputs = pin_product_inputs(entries)
     product_record.write_rerun_record(rdir, product_record.build_record(
         "transit_fit",
         author=user_name,
@@ -2171,7 +2197,7 @@ def start_fit(
     if err:
         return {"ok": False, "error": err}
 
-    csvs = get_csv_lightcurves(inst, date, target)
+    csvs = fit_curve_candidates(inst, date, target, selected_csvs)
     if not csvs:
         return {"ok": False, "error": "No photometry CSV lightcurves found for this target."}
     if selected_csvs is not None:
@@ -3197,7 +3223,11 @@ def _discover_orphan_fits(existing: set[str]) -> list[dict]:
 
                 for run_id, rdir in run_dirs:
                     out_dir = rdir / "out"
-                    if not out_dir.is_dir() or not sorted(out_dir.glob("*.png")):
+                    if not out_dir.is_dir():
+                        continue
+                    if not any(out_dir.glob("*.png")) and not (
+                        (rdir / "production-import.json").is_file() and (out_dir / "summary.csv").is_file()
+                    ):
                         continue
                     key = f"transit_fit:{inst}/{date}/{target}"
                     if run_id:
@@ -3584,7 +3614,7 @@ def sync_jobs() -> None:
                     continue
                 try:
                     rdir.mkdir(parents=True, exist_ok=True)
-                    csvs = get_csv_lightcurves(inst, date, target)
+                    csvs = fit_curve_candidates(inst, date, target, selected_csvs)
                     if selected_csvs is not None:
                         selected = set(str(p) for p in selected_csvs)
                         csvs = [c for c in csvs if str(c) in selected]

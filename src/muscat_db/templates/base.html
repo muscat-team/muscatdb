@@ -132,7 +132,7 @@
 <body{% if chat_popout %} class="chat-popout"{% endif %}>
 <div id="loading-bar" role="progressbar" aria-label="Loading"></div>
 <nav>
-  <a class="brand" href="/" data-nav-section="home">MuSCAT-db</a>
+  <a class="brand" href="/" data-nav-section="home">MuSCAT-db{% if staging_commit %} · Staging <code>{{ staging_commit }}</code>{% endif %}</a>
   <div id="nav-menu" class="nav-links">
   <a href="/targets" data-nav-section="targets">Targets</a>
   <a href="/obs" data-nav-section="obslog">Obs</a>
