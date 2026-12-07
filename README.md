@@ -322,7 +322,7 @@ baseline.
 
 `build-db` snapshots the existing database before rebuilding it (SQLite backup
 API, safe while the server is running) to `$MUSCAT_DB_BACKUP_DIR` (default
-`$MUSCAT_TMPDIR`, i.e. `~/temp`) as `muscat.db.nightly-<stamp>.sqlite`, keeping
+`~/.local/share/muscat-db/backups`) as `muscat.db.nightly-<stamp>.sqlite`, keeping
 the newest `$MUSCAT_DB_BACKUP_KEEP` (default 2). It aborts, leaving the live
 file untouched, if either that snapshot or the freshly built database fails
 `PRAGMA integrity_check`; a failed snapshot is kept with an `.INTEGRITY-FAILED`
@@ -333,7 +333,9 @@ pruned, and a leaked copy with fewer rows in an app-owned table than that clean
 one is refused as damage. The integrity checks
 add roughly 3-4 minutes to the nightly run on an idle disk; see
 [Database integrity failure](notes/DEPLOYMENT.md#database-integrity-failure) when
-it refuses or runs for hours.
+it refuses or runs for hours. PostgreSQL dumps and dedupe audit logs share this
+directory. See [Control-plane backup](notes/DEPLOYMENT.md#control-plane-backup)
+for migration and restore instructions.
 
 The rebuild ingests and validates a separate catalog, then publishes `frames`,
 `summaries`, `targets`, and `db_meta` in one SQLite transaction. Application
