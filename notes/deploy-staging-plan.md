@@ -659,8 +659,9 @@ in the session's window named `web`, and deploy and recovery both act on that
 window only. Recovery restarts a `web` window still there (nothing is
 listening, so it holds the app's own dead pane); otherwise it opens a new
 `web` window beside any other panes, or creates the session if it is missing.
-A deploy into a session from before the window was named replaces the active
-pane, as earlier deploys did, and names its window `web`. Git network calls
+A deploy into an existing session with no `web` window refuses, alerts and
+names the `tmux rename-window` command to run: it cannot tell which window
+holds the app. Git network calls
 time out after `PULL_DEPLOY_GIT_TIMEOUT_S` (120 s) and `uv sync` after
 `PULL_DEPLOY_UV_TIMEOUT_S` (600 s), so neither can hold the lock and silently
 block later polls, recovery included. This path works

@@ -180,8 +180,8 @@ launch_cmd() {
 APP_WINDOW="web"
 
 app_window_id() {
-  { tmux_clean list-windows -t "=$TMUX_SESSION" -F '#{window_name} #{window_id}' 2>/dev/null || true; } |
-    awk -v name="$APP_WINDOW" '$1 == name { print $2; exit }'
+  { tmux_clean list-windows -t "=$TMUX_SESSION" -F '#{window_id} #{window_name}' 2>/dev/null || true; } |
+    awk -v name="$APP_WINDOW" '{ id = $1; sub(/^[^ ]+ /, "") } $0 == name { print id; exit }'
 }
 
 # Deploy: replace the app with the new release.
@@ -192,12 +192,11 @@ relaunch() {
   if [ -n "$window" ]; then
     tmux_clean respawn-pane -k -t "$window" "$cmd"
   elif tmux_clean has-session -t "=$TMUX_SESSION" 2>/dev/null; then
-    # A session from before the app had a named window holds the app in its
-    # active pane: replace it there and name the window, so a second copy is
-    # never started beside the old one.
-    window="$(tmux_clean display-message -p -t "=$TMUX_SESSION:" '#{window_id}')"
-    tmux_clean respawn-pane -k -t "$window" "$cmd"
-    tmux_clean rename-window -t "$window" "$APP_WINDOW"
+    # Without a "web" window there is no telling which window holds the app.
+    # Replacing the current one would kill whatever someone left current, the
+    # new app could not bind, and the old one would pass the health check.
+    echo "tmux session $TMUX_SESSION has no window named $APP_WINDOW. Name the app's window with: tmux rename-window -t '$TMUX_SESSION:<index>' $APP_WINDOW" >&2
+    return 1
   else
     tmux_clean new-session -d -s "$TMUX_SESSION" -n "$APP_WINDOW" -c "$DEPLOY_PATH" "$cmd"
   fi
@@ -272,7 +271,7 @@ fi
 # poll, including local recovery, would skip silently.
 timeout "$UV_TIMEOUT_S" "$UV" sync --dev --extra cluster
 
-relaunch "'$UV' run muscat-db"
+relaunch "'$UV' run muscat-db" || notify_slack_failure 1
 if ! wait_for_healthy; then
   echo "$(date -u '+%Y-%m-%d %H:%M:%S UTC') health check failed for $BRANCH on 127.0.0.1:$PORT/healthz after relaunch" >&2
   notify_slack_failure 1

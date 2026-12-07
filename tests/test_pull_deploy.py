@@ -325,6 +325,7 @@ def test_relaunch_prefers_respawn_pane_over_new_session_when_session_exists(depl
     stub.write_text(
         "#!/usr/bin/env bash\n"
         f'echo "$@" >> "{tmux_marker}"\n'
+        'if [ "$1" = "list-windows" ]; then echo "@1 web"; exit 0; fi\n'
         'if [ "$1" = "respawn-pane" ]; then exit 0; fi\n'
         'if [ "$1" = "new-session" ]; then\n'
         '  echo "new-session must not run when respawn-pane already succeeded" >&2\n'
@@ -559,31 +560,55 @@ def test_deploy_after_recovery_replaces_the_app_and_keeps_other_panes(recovery_e
     assert marker.read_text().strip() == release
 
 
-def test_first_deploy_adopts_an_unnamed_app_window(recovery_env):
-    """A session started before the app had a named window holds the app in
-    its active pane. The deploy replaces it there and names the window, so a
-    second copy is never started beside the old one."""
-    _install_fake_server(recovery_env)
+def _start_unnamed_app_beside(recovery_env, other_window):
+    """A session from before the app had a named window: the app in window 0
+    (named `uv`, as on the host), and another window (a dev server, a shell) left current."""
     port = recovery_env["port"]
-    recovery_env["tmux"]("new-session", "-d", "-s", "test-session",
-                         f"cd '{recovery_env['checkout']}' && INSTANCE=staging "
-                         f"'{recovery_env['bindir']}/muscat-db' serve --nginx --port {port}")
+    tmux = recovery_env["tmux"]
+    tmux("new-session", "-d", "-s", "test-session", "-n", "uv",
+         f"cd '{recovery_env['checkout']}' && INSTANCE=staging "
+         f"'{recovery_env['bindir']}/muscat-db' serve --nginx --port {port}")
+    tmux("new-window", "-t", "test-session:", "-n", other_window, "sleep 300")
     for _ in range(50):
         try:
-            old = _answering_pid(port)
-            break
+            return _answering_pid(port)
         except OSError:
             time.sleep(0.1)
-    else:
-        pytest.fail("the pre-existing app never answered")
+    pytest.fail("the pre-existing app never answered")
 
+
+def _assert_refused_without_touching_windows(recovery_env, result, old, windows):
+    assert result.returncode != 0
+    assert "tmux rename-window" in result.stderr
+    assert _answering_pid(recovery_env["port"]) == old
+    names = recovery_env["tmux"]("list-windows", "-t", "test-session",
+                                 "-F", "#{window_name}").stdout.splitlines()
+    assert names == windows
+    marker = recovery_env["checkout"] / "logs/pull-deploy-last-good-sha"
+    assert marker.read_text().strip() != _head_sha(recovery_env["seed"])
+
+
+def test_deploy_refuses_a_session_without_a_web_window(recovery_env):
+    """Without a `web` window the deploy cannot know which window holds the
+    app. Replacing the current one killed a dev server left current, the new
+    app could not bind, and the old app passed the health check for the new
+    commit. Refuse and name the fix instead."""
+    _install_fake_server(recovery_env)
+    old = _start_unnamed_app_beside(recovery_env, "web8888")
     _publish_release(recovery_env)
-    result = _run(recovery_env, port=port)
-    assert result.returncode == 0, result.stderr
-    assert _answering_pid(port) != old
-    windows = recovery_env["tmux"]("list-windows", "-t", "test-session",
-                                   "-F", "#{window_name}").stdout.split()
-    assert windows == ["web"]
+    result = _run(recovery_env, port=recovery_env["port"])
+    _assert_refused_without_touching_windows(recovery_env, result, old,
+                                             ["uv", "web8888"])
+
+
+def test_app_window_name_must_match_exactly(recovery_env):
+    """A window named `web dev` is not the app's window."""
+    _install_fake_server(recovery_env)
+    old = _start_unnamed_app_beside(recovery_env, "web dev")
+    _publish_release(recovery_env)
+    result = _run(recovery_env, port=recovery_env["port"])
+    _assert_refused_without_touching_windows(recovery_env, result, old,
+                                             ["uv", "web dev"])
 
 
 def test_recovery_does_not_leak_guard_variables_into_tmux(recovery_env):
