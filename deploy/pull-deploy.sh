@@ -129,6 +129,7 @@ wait_for_healthy() {
 
 WEB_ENV_FILE="${PULL_DEPLOY_WEB_ENV_FILE:-$DEPLOY_PATH/.web-env}"
 GIT_TIMEOUT_S="${PULL_DEPLOY_GIT_TIMEOUT_S:-120}"
+UV_TIMEOUT_S="${PULL_DEPLOY_UV_TIMEOUT_S:-600}"
 
 recovery_inputs_ready() (
   # An absent database mount must not turn into a newly created SQLite DB.
@@ -171,25 +172,51 @@ launch_cmd() {
   printf '%s' "cd '$DEPLOY_PATH' && { [ ! -f '$WEB_ENV_FILE' ] || . '$WEB_ENV_FILE'; } && $1 serve --nginx --port $PORT"
 }
 
-# Deploy: replace whatever runs in the session's pane with the new release.
-relaunch() {
-  local cmd
-  cmd="$(launch_cmd "$1")"
-  tmux_clean respawn-pane -k -t "$TMUX_SESSION" "$cmd" || \
-    tmux_clean new-session -d -s "$TMUX_SESSION" -c "$DEPLOY_PATH" "$cmd"
+# The app always runs in the session's window named "web", and deploy and
+# recovery both act on that window, never on whichever pane happens to be
+# active. Recovery can start the app beside someone else's pane, and a deploy
+# that then respawned the active pane would kill that pane, leave the old app
+# on the port, and let it pass the health check for the new commit.
+APP_WINDOW="web"
+
+app_window_id() {
+  { tmux_clean list-windows -t "=$TMUX_SESSION" -F '#{window_name} #{window_id}' 2>/dev/null || true; } |
+    awk -v name="$APP_WINDOW" '$1 == name { print $2; exit }'
 }
 
-# Recovery: nothing listens on the port, so kill nothing. The app's own pane
-# closes when the app exits, so a session that still exists holds someone
-# else's pane (a shell, a maintenance command); start the app in a new window
+# Deploy: replace the app with the new release.
+relaunch() {
+  local cmd window
+  cmd="$(launch_cmd "$1")"
+  window="$(app_window_id)"
+  if [ -n "$window" ]; then
+    tmux_clean respawn-pane -k -t "$window" "$cmd"
+  elif tmux_clean has-session -t "=$TMUX_SESSION" 2>/dev/null; then
+    # A session from before the app had a named window holds the app in its
+    # active pane: replace it there and name the window, so a second copy is
+    # never started beside the old one.
+    window="$(tmux_clean display-message -p -t "=$TMUX_SESSION:" '#{window_id}')"
+    tmux_clean respawn-pane -k -t "$window" "$cmd"
+    tmux_clean rename-window -t "$window" "$APP_WINDOW"
+  else
+    tmux_clean new-session -d -s "$TMUX_SESSION" -n "$APP_WINDOW" -c "$DEPLOY_PATH" "$cmd"
+  fi
+}
+
+# Recovery: nothing listens on the port. A "web" window still there holds the
+# app's own dead or stuck pane, so restart it. Any other window is someone
+# else's (a shell, a maintenance command): start the app in a new window
 # beside it.
 start_missing() {
-  local cmd
+  local cmd window
   cmd="$(launch_cmd "$1")"
-  if tmux_clean has-session -t "=$TMUX_SESSION" 2>/dev/null; then
-    tmux_clean new-window -d -t "=$TMUX_SESSION:" -c "$DEPLOY_PATH" "$cmd"
+  window="$(app_window_id)"
+  if [ -n "$window" ]; then
+    tmux_clean respawn-pane -k -t "$window" "$cmd"
+  elif tmux_clean has-session -t "=$TMUX_SESSION" 2>/dev/null; then
+    tmux_clean new-window -d -n "$APP_WINDOW" -t "=$TMUX_SESSION:" -c "$DEPLOY_PATH" "$cmd"
   else
-    tmux_clean new-session -d -s "$TMUX_SESSION" -c "$DEPLOY_PATH" "$cmd"
+    tmux_clean new-session -d -s "$TMUX_SESSION" -n "$APP_WINDOW" -c "$DEPLOY_PATH" "$cmd"
   fi
 }
 
@@ -241,7 +268,9 @@ fi
 # `--extra cluster` keeps psycopg installed: a bare `uv sync --dev` removes it
 # from the venv on every deploy, and the worker fleet runs this checkout's
 # interpreter (deploy/workers.py --profile prod), so it would crash on import.
-"$UV" sync --dev --extra cluster
+# Bounded like the git calls: a hung sync would hold the lock, and every later
+# poll, including local recovery, would skip silently.
+timeout "$UV_TIMEOUT_S" "$UV" sync --dev --extra cluster
 
 relaunch "'$UV' run muscat-db"
 if ! wait_for_healthy; then

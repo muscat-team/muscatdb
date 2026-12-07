@@ -654,10 +654,16 @@ automatically on every push to their branch. #26 and #131 are closed.
 The production and staging deploy polls each take a lock in their checkout's
 `logs/` directory. If the checkout matches its last verified SHA and its
 loopback port refuses a connection, the poll starts the installed web command
-in the configured tmux session and waits for `/healthz`. Recovery kills no
-pane: it creates the session if it is missing, otherwise it opens a new window
-in it. Git network calls time out after `PULL_DEPLOY_GIT_TIMEOUT_S` (120 s), so
-a stalled remote cannot hold the lock and block recovery. This path works
+in the configured tmux session and waits for `/healthz`. The app always runs
+in the session's window named `web`, and deploy and recovery both act on that
+window only. Recovery restarts a `web` window still there (nothing is
+listening, so it holds the app's own dead pane); otherwise it opens a new
+`web` window beside any other panes, or creates the session if it is missing.
+A deploy into a session from before the window was named replaces the active
+pane, as earlier deploys did, and names its window `web`. Git network calls
+time out after `PULL_DEPLOY_GIT_TIMEOUT_S` (120 s) and `uv sync` after
+`PULL_DEPLOY_UV_TIMEOUT_S` (600 s), so neither can hold the lock and silently
+block later polls, recovery included. This path works
 offline. The checkout's virtual environment, web settings and configured
 database must already be available. A failed recovery is retried by the next
 five-minute poll. Recovery alerts report the outage and the return to health.

@@ -134,7 +134,7 @@ can hold all of them. Production stalled this way twice on 2026-11-07, on
 Jobs-page status polls. `/healthz` and the `/_auth/cf` login check no longer
 wait in that pool, so they keep answering during a stall. To find the cause:
 
-* The server log (tmux pane `muscatdbgui:0`) names each request still waiting
+* The server log (tmux pane `muscatdbgui:web`) names each request still waiting
   for an answer after `MUSCAT_SLOW_REQUEST_S` (2 s) with `request still
   running after …`, and each finished one that took longer with `slow request:`.
   The access log cannot show these: it records a request only once it finishes.
@@ -143,7 +143,7 @@ wait in that pool, so they keep answering during a stall. To find the cause:
   `gdb` and `py-spy` from attaching, so this is the way to see them. With about
   90 threads the dump runs past the pane's scrollback, so set
   `MUSCAT_STACK_DUMP_PATH` in `.web-env` to send it to a file instead.
-* Save the pane before restarting (`tmux capture-pane -p -t muscatdbgui:0 -S
+* Save the pane before restarting (`tmux capture-pane -p -t muscatdbgui:web -S
   -200000 > ~/temp/prod_8001_<date>.log`): a restart clears it.
 
 ### Authentication boundary and deployment verification
