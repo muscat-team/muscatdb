@@ -155,12 +155,19 @@ def test_the_public_hostname_must_redirect_to_access(tmp_path, slack, origin):
     assert b"HTTP 200" in received[0]
 
 
+# Consecutive failed public requests before Slack hears of one (#509).
+ALERT_AFTER = 3
+
+
 def test_failed_public_request_alerts_once_then_recovers(tmp_path, slack, origin):
     slack_port, received = slack
     port, _state = origin
     metrics = f"http://127.0.0.1:{port}/ready"
     public = f"http://127.0.0.1:{_free_port()}/"
 
+    for _ in range(ALERT_AFTER - 1):
+        assert _run(tmp_path, slack_port, metrics, public).returncode == 1
+    assert received == []
     for _ in range(2):
         assert _run(tmp_path, slack_port, metrics, public).returncode == 1
     assert len(received) == 1
@@ -171,12 +178,50 @@ def test_failed_public_request_alerts_once_then_recovers(tmp_path, slack, origin
     assert len(received) == 2 and b"recovered (was: public-request-failed)" in received[1]
 
 
+def test_a_short_public_request_blip_stays_out_of_slack(tmp_path, slack, origin):
+    """ut2's own resolver and outbound path to Cloudflare drop for a run or two
+    while the tunnel stays connected (#509). Those runs are logged and exit 1,
+    but neither the blip nor its end reaches Slack."""
+    slack_port, received = slack
+    port, _state = origin
+    metrics = f"http://127.0.0.1:{port}/ready"
+    failing = f"http://127.0.0.1:{_free_port()}/"
+    healthy = f"http://127.0.0.1:{port}/"
+
+    for attempt in range(1, ALERT_AFTER):
+        result = _run(tmp_path, slack_port, metrics, failing)
+        assert result.returncode == 1
+        assert f"public request failed ({attempt}/{ALERT_AFTER}" in result.stdout
+        assert "curl 7" in result.stdout
+    assert _run(tmp_path, slack_port, metrics, healthy).returncode == 0
+    assert received == []
+
+    # the streak starts over after a healthy run
+    for _ in range(ALERT_AFTER - 1):
+        _run(tmp_path, slack_port, metrics, failing)
+    assert received == []
+
+
+def test_a_not_ready_tunnel_alerts_at_once_alongside_a_public_blip(tmp_path, slack, origin):
+    slack_port, received = slack
+    port, state = origin
+    state["ready"] = 503
+    metrics = f"http://127.0.0.1:{port}/ready"
+    result = _run(tmp_path, slack_port, metrics, f"http://127.0.0.1:{_free_port()}/")
+    assert result.returncode == 1
+    assert len(received) == 1
+    assert b"tunnel not ready" in received[0]
+    assert b"public request failed" not in received[0]
+
+
 @pytest.mark.parametrize("status", [503, 302])
 def test_interrupted_public_response_after_connection_refusal(tmp_path, slack, origin, status):
     slack_port, received = slack
     port, state = origin
     metrics = f"http://127.0.0.1:{port}/ready"
-    assert _run(tmp_path, slack_port, metrics, f"http://127.0.0.1:{_free_port()}/").returncode == 1
+    refused = f"http://127.0.0.1:{_free_port()}/"
+    for _ in range(ALERT_AFTER):
+        assert _run(tmp_path, slack_port, metrics, refused).returncode == 1
 
     state.update(public=status, truncated=True)
     for _ in range(2):

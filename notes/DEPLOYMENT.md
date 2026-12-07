@@ -398,6 +398,11 @@ match on the page, not the path.
    recovered). A failed public request includes curl's exit code and error
    text in Slack and the cron log. An unexpected HTTP response includes the
    status and any redirect destination. The local readiness check runs separately.
+   A failed public request (no HTTP response) alerts only after three
+   consecutive failed runs (10 minutes), because ut2's own DNS and outbound
+   path to Cloudflare drop for a run or two several times a day while the
+   tunnel stays ready (#509). Shorter failures appear only in the cron log, as
+   `public request failed (N/3 before alerting)`.
 8. **Verify, team only**, before any collaborator email goes on the allowlist:
    - an unknown email (on the policy, mapped to no user) gets the "no MuSCAT-DB
      account" page; a mapped non-admin sees what `access explain <user>` says.
