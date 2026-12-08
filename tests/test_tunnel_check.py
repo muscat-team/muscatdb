@@ -214,6 +214,33 @@ def test_a_not_ready_tunnel_alerts_at_once_alongside_a_public_blip(tmp_path, sla
     assert b"public request failed" not in received[0]
 
 
+def test_a_pending_public_failure_does_not_report_recovery(tmp_path, slack, origin):
+    """Below the threshold a public failure leaves no state key, so without a
+    guard a run after another problem cleared reported "recovered" while the
+    public request was still failing."""
+    slack_port, received = slack
+    port, state = origin
+    state["ready"] = 503
+    metrics = f"http://127.0.0.1:{port}/ready"
+    refused = f"http://127.0.0.1:{_free_port()}/"
+    assert _run(tmp_path, slack_port, metrics, refused).returncode == 1
+    assert len(received) == 1
+
+    state["ready"] = 200
+    result = _run(tmp_path, slack_port, metrics, refused)
+    assert result.returncode == 1
+    assert len(received) == 1
+    assert "before alerting" in result.stdout
+
+    assert _run(tmp_path, slack_port, metrics, refused).returncode == 1
+    assert len(received) == 2
+    assert b"public request failed" in received[1]
+
+    assert _run(tmp_path, slack_port, metrics, f"http://127.0.0.1:{port}/").returncode == 0
+    assert len(received) == 3
+    assert b"recovered (was: public-request-failed)" in received[2]
+
+
 @pytest.mark.parametrize("status", [503, 302])
 def test_interrupted_public_response_after_connection_refusal(tmp_path, slack, origin, status):
     slack_port, received = slack

@@ -115,6 +115,12 @@ message="$(IFS=';'; echo "${details[*]:-}")"
 
 echo "$(date -u '+%Y-%m-%d %H:%M:%S UTC') ${current}${message:+: ${message}}${pending:+; ${pending}}"
 
+# A public failure still below the threshold is not a recovery: keep the
+# previous state, so "recovered" is sent only once the public path works too.
+if [ "$current" = "ok" ] && [ -n "$pending" ]; then
+  current="$previous"
+fi
+
 if [ "$current" != "$previous" ]; then
   if [ "$current" = "ok" ]; then
     text=":white_check_mark: muscat-db tunnel on $(hostname) recovered (was: ${previous})"
