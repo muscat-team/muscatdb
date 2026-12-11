@@ -213,6 +213,19 @@
   </div>
 
   <div id="output-area">
+  {% if coverage %}
+    <section class="phot-section">
+      <h2>{% if coverage.test_run %}Test reduction · {% endif %}{{ coverage.label }}</h2>
+      <div class="csv-wrap"><table><thead><tr><th>Band</th><th>Outcome</th><th>Target ID</th><th>Identification</th><th>Comparison IDs</th><th>Aperture index</th><th>Radius (px)</th><th>Reason</th></tr></thead>
+      <tbody>{% for band, row in coverage.bands.items() %}
+        <tr><td>{{ band }}</td><td>{{ row.outcome }}</td><td>{{ row.target_index if row.target_index is number else '—' }}</td>
+        <td>{{ (row.identification_method or 'unknown') | replace('_', ' ') }}</td>
+        <td>{{ row.comparison_stars | join(', ') if row.comparison_stars is sequence else '—' }}</td>
+        <td>{{ row.aperture_index if row.aperture_index is number else '—' }}</td>
+        <td>{{ '%.2f' | format(row.aperture_radius_px) if row.aperture_radius_px is number else '—' }}</td><td>{{ row.failure_reason or '—' }}</td></tr>
+      {% endfor %}</tbody></table></div>
+    </section>
+  {% endif %}
   {% if missing_run %}
     {% set run_base = base_qs ~ site_qs ~ telescope_qs ~ mode_qs %}
     {% include "_run_not_found.html" %}
@@ -386,7 +399,7 @@
       <div class="empty-icon">⚠</div>
       <div id="phot-no-reduction">
         <h2>{% if active_scope and not active_scope.has_run %}No reduction yet for {{ active_scope.label }}{% else %}No reduction found{% endif %}</h2>
-        <p>No prose outputs yet for this target — configure options below and run.</p>
+        <p>{% if coverage %}No light-curve products for this run.{% else %}No prose outputs yet for this target — configure options below and run.{% endif %}</p>
       </div>
       <div id="phot-no-reference" hidden>
         <h2>Target not identified</h2>
