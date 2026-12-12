@@ -1,124 +1,178 @@
 import csv
+import json
+import os
 import sqlite3
 
 import pytest
-from astropy.io import fits
 
-from muscat_db import database, exposure, exposure_products as products
+from muscat_db import database, exposure, photometry, product_record
+from muscat_db import exposure_products as products
+
+DATE = "241107"
+APERTURE, FIXED_BOX = "3.6.0+git.abc", "3.5.3+git.abc"
 
 
 @pytest.fixture
 def archive(tmp_path, monkeypatch):
-    """Catalog times rounded as in the obslog, plus real FITS gain cards."""
+    """An obslog and prose output tree, with writers for both."""
     db = tmp_path / "catalog.db"
     monkeypatch.setenv("MUSCAT_DB_PATH", str(db))
     monkeypatch.setenv("MUSCAT_PROSE_DIR", str(tmp_path / "prose"))
-    monkeypatch.setenv("MUSCAT_DATA_DIR", str(tmp_path / "raw"))
-    date = "170831"
-    raw = tmp_path / "raw/MuSCAT2" / date
-    raw.mkdir(parents=True)
-    starts = [7997.576533556, 7997.5767192, 7997.5769162]
     with sqlite3.connect(db) as conn:
         conn.executescript(database.SCHEMA)
-        for i, start in enumerate(starts):
-            filename = f"MCT21_{date}000{i}"
-            hdu = fits.PrimaryHDU()
-            hdu.header["GAINID"] = 2
-            hdu.writeto(raw / f"{filename}.fits")
-            conn.execute(
-                "INSERT INTO frames(instrument,obsdate,object,filter,ccd,filename,jd_start,"
-                "exptime,airmass,focus) VALUES ('muscat2',?,'Test Star','Na_D',1,?,?,15,1.061,?)",
-                (date, filename, round(start, 6), [70400, 0, 999991][i]),
-            )
-
-    def write(run, offsets, *, radius=True, widths=(16, 9, 8)):
-        folder = tmp_path / "prose/muscat2" / date
-        if run:
-            folder = folder / "_runs/TestStar" / run
-        folder.mkdir(parents=True, exist_ok=True)
-        path = folder / "TestStar_muscat2_Na_D_170901.csv"
-        with path.open("w", newline="") as f:
-            writer = csv.writer(f)
-            columns = ["GJD_UTC", "Peak(ADU)", "Bkg(ADU)", "FWHM(pix)"]
-            writer.writerow(columns + (["PeakRadius(pix)"] if radius else []))
-            for start, offset, width in zip(starts, offsets, widths, strict=True):
-                writer.writerow(
-                    [2450000 + start + offset / 86400, 1000, 100, width]
-                    + ([19.0] if radius else [])
-                )
-        return path
-
-    calls = []
+    lookups = []
 
     def lookup(target):
-        calls.append(target)
-        return None, {"rp": 12.4}, "SDSS", False, None
+        lookups.append(target)
+        return None, {"gp": 12.4, "rp": 11.9}, "PS1", False, None
 
     monkeypatch.setattr(exposure, "lookup_target_magnitudes", lookup)
-    return write, calls, db
+
+    class Archive:
+        target_lookups = lookups
+        ages = 0
+
+        def observe(self, *focus, band="gp", exptime=30.0):
+            with sqlite3.connect(db) as conn:
+                conn.executemany(
+                    "INSERT INTO frames(instrument,obsdate,object,filter,ccd,filename,exptime,focus) "
+                    "VALUES ('muscat3',?,'Test Star',?,1,'f',?,?)",
+                    [(DATE, band, exptime, value) for value in focus],
+                )
+
+        def reduce(self, run, rows=((1.2, 8, 1000, 100),), *, prose=None, band="gp",
+                   unit="e-", run_type="full", radius=False):
+            """Write one light curve; each call is newer than the one before."""
+            folder = tmp_path / "prose/muscat3" / DATE
+            if run:
+                folder = folder / "_runs/TestStar" / run
+            folder.mkdir(parents=True, exist_ok=True)
+            if run:
+                (folder / photometry._RUN_META_NAME).write_text(
+                    json.dumps({"run_id": run, "run_type": run_type})
+                )
+            if prose:
+                product_record.write_record(folder, product_record.build_record(
+                    "photometry", author="", inputs=None, settings={},
+                    tool_versions={"prose": prose},
+                ))
+            path = folder / f"TestStar_muscat3_{band}_{DATE}.csv"
+            with path.open("w", newline="") as f:
+                writer = csv.writer(f)
+                columns = ["Airmass", "FWHM(pix)", f"Peak({unit})", f"Bkg({unit})"]
+                writer.writerow(columns + ["PeakRadius(pix)"] * radius)
+                writer.writerows([*row, 19] if radius else row for row in rows)
+            self.ages += 1
+            os.utime(path, (1e9 + self.ages, 1e9 + self.ages))
+            return path
+
+    return Archive()
 
 
-def test_reprocessed_legacy_and_stale_products(archive, caplog):
-    write, calls, _ = archive
-    legacy = write(None, [0] * 3, radius=False)
-    samples = list(products.iter_product_rows("muscat2"))
-    assert len(samples) == 1
-    assert samples[0].product == legacy
-    assert samples[0].focus is None
-    assert samples[0].peak_radius_pix is None
-
-    calls.clear()
-    recent = write("reprocessed", [7.5] * 3)
-    write("stale", [97.5] * 3)
-    samples = list(products.iter_product_rows("muscat2"))
-    assert calls == ["Test Star"]
-    assert len(samples) == 2
-    assert {s.focus for s in samples} == {70400, None}
-    assert {s.product for s in samples} == {recent}
-    for s in samples:
-        assert (s.peak_e, s.band, s.mag, s.peak_radius_pix) == (1800, "Na_D", 12.4, 19)
-        assert (s.mag_source, s.mag_is_approx) == ("SDSS", False)
-        assert (s.exptime, s.airmass) == (15, 1.061)
-    assert "3 unmatched" in caplog.text
+def samples():
+    return list(products.iter_product_rows("muscat3"))
 
 
-@pytest.mark.parametrize(
-    "problem", ["collision", "two conventions", "mixed times", "missing magnitude"]
-)
-def test_unusable_product(archive, monkeypatch, problem):
-    write, _, db = archive
-    offsets = [7.5] * 3
-    if problem == "mixed times":
-        offsets[0] = 0
-    if problem == "missing magnitude":
-        monkeypatch.setattr(exposure, "lookup_target_magnitudes", lambda target: (None,) * 5)
-    if problem in {"collision", "two conventions"}:
-        with sqlite3.connect(db) as conn:
-            offset = 0 if problem == "collision" else 7.5
-            conn.execute(
-                "INSERT INTO frames(instrument,obsdate,object,filter,ccd,filename,jd_start,"
-                "exptime,airmass,focus) SELECT instrument,obsdate,object,filter,ccd,"
-                "filename || 'b',jd_start + ?/86400.,exptime,airmass,focus FROM frames",
-                (offset,),
-            )
-    write("test", offsets)
-    assert list(products.iter_product_rows("muscat2")) == []
+def test_settings_come_from_the_obslog_and_the_rest_from_the_light_curve(archive):
+    archive.observe(-2.012, -2.0, -1.988)
+    path = archive.reduce("a", [(1.2, 16, 1000, 100), (1.3, 17, 900, 100)], prose=APERTURE)
+    first, second = samples()
+    assert (first.target, first.band, first.product) == ("Test Star", "gp", path)
+    assert (first.exptime, first.defocus_mm) == (30, pytest.approx(2.0))
+    assert (first.mag, first.mag_source, first.mag_is_approx) == (12.4, "PS1", False)
+    assert (first.airmass, first.fwhm_pix, first.peak_e) == (1.2, 16, 900)
+    assert (second.airmass, second.fwhm_pix, second.peak_e) == (1.3, 17, 800)
+    assert archive.target_lookups == ["Test Star"]
 
 
-def test_use_header_gain_and_skip_frame_without_gain(archive, tmp_path):
-    write, _, _ = archive
-    write("test", [7.5] * 3)
-    raw = tmp_path / "raw/MuSCAT2/170831"
-    fits.setval(raw / "MCT21_1708310000.fits", "GAIN", value=1.5)
-    fits.delval(raw / "MCT21_1708310001.fits", "GAINID")
-    samples = list(products.iter_product_rows("muscat2"))
-    assert [(s.filename, s.peak_e) for s in samples] == [("MCT21_1708310000", 1350)]
+@pytest.mark.parametrize("label", ["ADU", "e-"])
+def test_banzai_peaks_are_electrons_under_either_label(archive, label):
+    archive.observe(0)
+    archive.reduce("a", prose=APERTURE, unit=label)
+    assert [s.peak_e for s in samples()] == [900]
 
 
-def test_repeated_csv_time_rejects_whole_product(archive, caplog):
-    write, _, _ = archive
-    p = write("test", [7.5] * 3)
-    rows = p.read_text().splitlines()
-    p.write_text("\n".join([*rows, rows[1]]) + "\n")
-    assert list(products.iter_product_rows("muscat2")) == []
-    assert "1 repeated frames" in caplog.text
+@pytest.mark.parametrize("extra", [
+    {"focus": 2.0}, {"focus": None}, {"exptime": 10.0}, {"band": "gp*diffuser"},
+])
+def test_mixed_sequence_is_skipped_without_affecting_other_bands(archive, extra):
+    archive.observe(0, 0.04)
+    archive.observe(0, band="rp")
+    archive.reduce("a", prose=APERTURE)
+    archive.reduce("a", prose=APERTURE, band="rp")
+    assert {s.band for s in samples()} == {"gp", "rp"}
+    archive.observe(extra.pop("focus", 0), **extra)
+    assert {s.band for s in samples()} == {"rp"}
+
+
+@pytest.mark.parametrize("name", ["rp*diffuser", "zp*diffuser"])
+def test_diffuser_frames_do_not_calibrate_the_plain_band(archive, name):
+    band = {"rp": "rp", "zp": "zs"}[name[:2]]
+    archive.observe(0, band=name)
+    archive.reduce("a", prose=APERTURE, band=band)
+    assert samples() == []
+
+
+@pytest.mark.parametrize(("prose", "is_aperture_peak"), [
+    (APERTURE, True), ("3.10.0", True), ("4.0.0", True),
+    (FIXED_BOX, False), ("unknown", False), (None, False),
+])
+def test_recorded_version_decides_how_the_peak_was_measured(archive, prose, is_aperture_peak):
+    """A PeakRadius column says nothing: only the recorded version counts."""
+    archive.observe(0)
+    archive.reduce("a", prose=prose, radius=not is_aperture_peak)
+    assert [s.is_aperture_peak for s in samples()] == [is_aperture_peak]
+
+
+def test_fixed_box_peaks_are_kept_only_for_narrow_images(archive):
+    archive.observe(0)
+    rows = [(1.2, 10, 1000, 100), (1.2, 10.1, 1000, 100)]
+    archive.reduce("a", rows, prose=FIXED_BOX)
+    assert [s.fwhm_pix for s in samples()] == [10]
+    archive.reduce("a", rows, prose=APERTURE)
+    assert [s.fwhm_pix for s in samples()] == [10, 10.1]
+
+
+def test_shared_legacy_directory_record_is_not_trusted(archive):
+    archive.observe(0)
+    archive.reduce(None, prose=APERTURE)
+    assert [s.is_aperture_peak for s in samples()] == [False]
+
+
+def test_one_product_per_sequence_prefers_aperture_peaks_then_newer(archive):
+    archive.observe(0)
+    archive.reduce("z-old", prose=APERTURE)
+    newer = archive.reduce("a-new", prose=APERTURE)
+    archive.reduce("fixed", prose=FIXED_BOX)
+    archive.reduce("test", prose=APERTURE, run_type="test")
+    assert [s.product for s in samples()] == [newer]
+
+
+def test_product_without_usable_rows_falls_back_to_the_next(archive):
+    archive.observe(0)
+    good = archive.reduce("good", prose=APERTURE)
+    archive.reduce("bad", [
+        (1.2, 8, 100, 100), (1.2, 8, "", 100), (1.2, 0, 1000, 100), (0.5, 8, 1000, 100),
+    ], prose=APERTURE)
+    broken = archive.reduce("broken", prose=APERTURE)
+    broken.write_text("BJD_TDB,Flux\n1,1\n")
+    assert [s.product for s in samples()] == [good]
+
+
+def test_narrowband_uses_the_parent_magnitude(archive):
+    archive.observe(0, band="Na_D")
+    archive.reduce("a", prose=APERTURE, band="Na_D")
+    assert [(s.band, s.mag) for s in samples()] == [("Na_D", 11.9)]
+
+
+def test_missing_magnitude_yields_nothing(archive, monkeypatch):
+    archive.observe(0)
+    archive.reduce("a", prose=APERTURE)
+    monkeypatch.setattr(exposure, "lookup_target_magnitudes", lambda target: (None,) * 5)
+    assert samples() == []
+
+
+@pytest.mark.parametrize("inst", ["muscat", "muscat2", "sinistro"])
+def test_other_instruments_are_refused(inst):
+    with pytest.raises(ValueError, match="muscat3, muscat4"):
+        list(products.iter_product_rows(inst))
