@@ -25,6 +25,7 @@ from rich.progress import (
 from rich.table import Table
 
 from muscat_db import __version__
+from muscat_db.db_backup import backup_dir
 from muscat_db.instruments import INSTRUMENTS, OBSLOG_BASE
 from muscat_db.obsdate_normalize import (
     LCO_INSTRUMENTS,
@@ -906,7 +907,7 @@ def normalize_obsdates(
         # Deleting science data is irreversible, so log exactly what went and
         # why anything was spared. Runs before the moves: clearing a duplicate
         # resolves the conflict that blocked its frame.
-        audit = Path.home() / "temp" / f"dedupe-{datetime.now():%Y%m%d-%H%M%S}.log"
+        audit = backup_dir() / f"dedupe-{datetime.now():%Y%m%d-%H%M%S}.log"
         audit.parent.mkdir(parents=True, exist_ok=True)
         with audit.open("w") as fh:
             for plan in plans:

@@ -1598,7 +1598,7 @@ def list_photometry_runs(
     legacy = list_outputs(inst, date, target)
     run_outputs[None] = legacy
     legacy_dir = run_output_dir(inst, date, target)
-    if legacy.get("has_any"):
+    if legacy.get("has_any") or read_band_outcomes(legacy_dir, target):
         runs.append(RunDescriptor(
             run_id="",
             site="",
@@ -1620,7 +1620,7 @@ def list_photometry_runs(
                 continue
             out = list_outputs(inst, date, target, run_id=d.name)
             run_outputs[d.name] = out
-            if not out.get("has_any"):
+            if not out.get("has_any") and not read_band_outcomes(d, target):
                 continue
             meta = _read_run_meta(d)
             if meta.get("run_id") or meta.get("run_name"):
@@ -1752,6 +1752,17 @@ def _photometry_status_mtime(inst: str, date: str, target: str) -> float:
 def _get_status_mtime(inst: str, date: str, target: str, mtime: float) -> str:
     """Inner cached worker keyed on (inst, date, target, mtime)."""
     return _aggregate_photometry_status(inst, date, target)
+
+
+def coverage_runs(inst: str, date: str, target: str) -> list[RunDescriptor]:
+    """Use the product tree revision when looking up coverage on a target page."""
+    return _coverage_runs(inst, date, target, _photometry_status_mtime(inst, date, target))
+
+
+@register_cache(ttl=300)
+def _coverage_runs(inst: str, date: str, target: str, revision: float) -> list[RunDescriptor]:
+    runs, _ = list_photometry_runs(inst, date, target)
+    return runs
 
 
 def _aggregate_photometry_status(inst: str, date: str, target: str) -> str:
@@ -2835,6 +2846,8 @@ _TERMINAL_LOG_MARKERS = (
     "photometry FAILED",
 )
 _PARTIAL_FAILURE_MARKER = "photometry PARTIAL FAILURE"
+# prose2's run_photometry.EXIT_PARTIAL_FAILURE: some requested bands reduced.
+_PROSE_EXIT_PARTIAL_FAILURE = 3
 # prose logs this only after every band's outputs are written, so it is a
 # reliable proxy for "the reduction finished successfully" even when the tracked
 # parent was lost/killed (server --reload, watchdog) before muscat-db saw it exit.
@@ -2878,6 +2891,113 @@ def _status_warnings(state: str, error_desc: str, path: Path | None = None) -> t
     return [], error_desc
 
 
+# prose2 writes this record to the results directory at the end of every run,
+# with one entry per requested band (v3.10.0 and later).
+_BAND_OUTCOMES_NAME = "band_outcomes.json"
+
+
+def _read_band_report(rdir: Path, target: str) -> dict | None:
+    """Read this target's versioned prose2 report, including all-failed runs."""
+    try:
+        record = json.loads((rdir / _BAND_OUTCOMES_NAME).read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(record, dict) or record.get("version") != 1 or record.get("target") != target:
+        return None
+    bands = record.get("bands")
+    if not isinstance(bands, dict) or not all(isinstance(b, dict) for b in bands.values()):
+        return None
+    return record
+
+
+def read_band_outcomes(rdir: Path, target: str) -> dict[str, dict] | None:
+    """Return the band records only when the report belongs to this target."""
+    report = _read_band_report(rdir, target)
+    return report["bands"] if report else None
+
+
+def read_band_coverage(inst: str, date: str, target: str, run_id: str) -> dict | None:
+    if inst not in INSTRUMENTS or not valid_date(date):
+        return None
+    try:
+        rdir = run_output_dir(inst, date, target, run_id)
+    except ValueError:
+        return None
+    report = _read_band_report(rdir, target)
+    if report and report["bands"]:
+        bands = report["bands"]
+        if any(row.get("outcome") not in ("usable", "failed") for row in bands.values()):
+            return None
+        usable = sum(row["outcome"] == "usable" for row in bands.values())
+        return {"label": f"{usable}/{len(bands)} usable bands", "bands": bands,
+                "test_run": report.get("test_run", False)}
+    # The web log is specific to this target and run even in a shared legacy
+    # directory. A source index of zero alone says nothing about localization.
+    log_path = _run_log_path(rdir, inst, date, target, run_id)
+    try:
+        revision = log_path.stat().st_mtime_ns
+    except OSError:
+        return None
+    return _historical_band_warning(log_path, revision)
+
+
+@register_cache(ttl=300)
+def _historical_band_warning(log_path: Path, revision: int) -> dict | None:
+    band = None
+    flagged = {}
+    try:
+        with log_path.open(errors="replace") as log:
+            for line in log:
+                start = re.search(r"\[([\w-]+)\] \d+ frames; building reference", line)
+                if start:
+                    band = start[1]
+                    flagged.pop(band, None)
+                elif band and ("Falling back to source 0 (brightest detected star)" in line
+                               or "defaulting to source 0 (brightest)" in line):
+                    flagged[band] = {"outcome": "unverified", "target_index": 0,
+                                     "identification_method": "brightest star fallback",
+                                     "failure_reason": "Catalog target unconfirmed"}
+    except OSError:
+        return None
+    if flagged:
+        return {"label": "Brightest-star fallback (" + ", ".join(flagged) + ")",
+                "bands": flagged, "test_run": False}
+    return None
+
+
+def _partial_warning(log: Path | None, inst: str, date: str, target: str, run_id: str = "") -> str:
+    """The warning for a run that reduced some of its bands, or "".
+
+    Non-empty only when the log reports a partial failure and prose2's record
+    shows at least one usable and one failed band. Such a run finishes as done
+    with this warning instead of as an error (#452). A partial-failure log
+    without a record, or with no usable band, stays an error.
+    """
+    if not _log_has_partial_failure(log):
+        return ""
+    bands = read_band_outcomes(run_output_dir(inst, date, target, run_id), target)
+    if not bands:
+        return ""
+    failed = {name: b for name, b in bands.items() if b.get("outcome") != "usable"}
+    if not failed or len(failed) == len(bands):
+        return ""
+    reasons = "; ".join(f"{name}: {b.get('failure_reason') or 'failed'}" for name, b in failed.items())
+    return f"{len(bands) - len(failed)} of {len(bands)} bands reduced. {reasons}"
+
+
+def _done_warnings(log: Path | None, partial: str) -> str:
+    """Every warning to store on a done job, as one string ("" when none).
+
+    ``partial`` is the :func:`_partial_warning` the caller already read to
+    decide the job's state, so the stored text matches that decision even if
+    prose2's record changes afterwards.
+    """
+    other = _done_warning(log)
+    if partial and other:
+        return f"{partial.rstrip('.')}. {other}"
+    return partial or other
+
+
 def _finalize_config() -> jobs.FinalizeConfig:
     """Build the finalizing config from the current module-level, env-tunable
     settings. Built per call (not cached) so tests/operators can monkeypatch
@@ -2919,7 +3039,20 @@ def _log_quiescent(log_path_: Path, now: float) -> bool:
 
 
 def _resolve_job_state(job: "Job", now: float | None = None) -> tuple[str, int | None, bool]:
-    return jobs.resolve_job_state(job, _finalize_config(), now)
+    """Resolve a job's state, finishing a partly reduced run as done (#452).
+
+    prose2's per-band record is read once, when the job goes terminal, and
+    kept in ``job.partial_warning``. The state, the saved row and the status
+    response all use that one read, so they cannot disagree if the record
+    changes afterwards.
+    """
+    resolved = job.state in ("done", "error", "cancelled") and job.returncode is not None
+    state, rc, is_terminal = jobs.resolve_job_state(job, _finalize_config(), now)
+    if is_terminal and not resolved and state == "error":
+        job.partial_warning = _partial_warning(job.log_path, job.inst, job.date, job.target, job.run_id)
+        if job.partial_warning:
+            state = "done"
+    return state, rc, is_terminal
 
 
 def _pending_status(inst: str, date: str, target: str, run_id: str = "") -> dict | None:
@@ -3018,6 +3151,15 @@ def _persisted_status(inst: str, date: str, target: str, run_id: str = "") -> di
 
 
 def job_status(inst: str, date: str, target: str, run_id: str = "") -> dict:
+    status = _job_status(inst, date, target, run_id)
+    if status["state"] in ("done", "error", "none"):
+        coverage = read_band_coverage(inst, date, target, run_id)
+        if coverage:
+            status["band_outcomes"] = coverage["bands"]
+    return status
+
+
+def _job_status(inst: str, date: str, target: str, run_id: str = "") -> dict:
     """Poll a job and return its state plus its target-specific log tail.
 
     A zero exit status is still an error when the pipeline logged
@@ -3059,7 +3201,10 @@ def job_status(inst: str, date: str, target: str, run_id: str = "") -> dict:
     elif state == "cancelled":
         error_desc = "Cancelled by user"
     elif state == "done":
-        warnings, error_desc = _status_warnings(state, _done_warning(job_log))
+        warnings, error_desc = _status_warnings(
+            state,
+            _done_warnings(job_log, job.partial_warning),
+        )
     return {
         "state": state,
         "returncode": rc,
@@ -3315,7 +3460,9 @@ def sync_jobs() -> None:
                 continue
 
             error_desc = ""
-            if persist_state == "done" and _log_has_partial_failure(job.log_path):
+            partial = job.partial_warning
+            warning = _done_warnings(job.log_path, partial) if persist_state == "done" else ""
+            if persist_state == "done" and _log_has_partial_failure(job.log_path) and not partial:
                 persist_state = "error"
                 job.state = "error"
                 error_desc = _get_error_desc(job.log_path, persist_rc)
@@ -3324,7 +3471,7 @@ def sync_jobs() -> None:
             elif persist_state == "cancelled":
                 error_desc = "Cancelled by user"
             elif persist_state == "done":
-                error_desc = _done_warning(job.log_path)
+                error_desc = warning
 
             store.save(
                 type_="photometry",
@@ -3395,17 +3542,18 @@ def sync_jobs() -> None:
             # finished. Trust the log's success marker over the lost parent so a
             # completed reduction is not falsely reported as "exited with code -1".
             lp = log_path(inst, date, target, run_id)
-            if _log_has_success(lp) and not _log_has_partial_failure(lp):
+            partial = _partial_warning(lp, inst, date, target, run_id)
+            if partial or (_log_has_success(lp) and not _log_has_partial_failure(lp)):
                 store.save(
                     type_="photometry",
                     inst=inst,
                     date=date,
                     target=target,
                     state="done",
-                    returncode=0,
+                    returncode=_PROSE_EXIT_PARTIAL_FAILURE if partial else 0,
                     elapsed=elapsed,
                     started_at=started_at,
-                    error_desc=_done_warning(lp),
+                    error_desc=_done_warnings(lp, partial),
                     run_id=run_id,
                 )
                 database.refresh_target_status(target)

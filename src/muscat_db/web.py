@@ -1313,6 +1313,24 @@ def _night_photometry_status(
     return phot.get_photometry_status(inst, date, target)
 
 
+def _latest_band_coverage(
+    inst: str, date: str, target: str, visibility: ProductVisibility,
+) -> tuple[str, str] | None:
+    """Link the latest visible, finalized science run without combining different runs."""
+    for run in phot.coverage_runs(inst, date, target):
+        if run.run_type == "test" or visibility.hidden("photometry", inst, date, target, run.run_id):
+            continue
+        if _run_has_active_job("photometry", inst, date, target, run.run_id):
+            continue
+        report = phot.read_band_coverage(inst, date, target, run.run_id)
+        if report and report["test_run"]:
+            continue
+        if report:
+            return (run.run_id or "__legacy__", report["label"])
+        break
+    return None
+
+
 def _get_datasets_for_normalized_target(
     db: str, normalized_name: str, denied: frozenset[str] = frozenset()
 ) -> tuple[list[dict], str]:
@@ -1696,11 +1714,14 @@ def target_page(name: str = ""):
         denied = _viewer_denied()
         key = (tpl_mtime, _db_mtime(db), _catalog_source_cache_key(), _HARPS_MATCH_ARCSEC, _LAMOST_MATCH_ARCSEC, norm_name)
         cache_key = f"target:{norm_name}" + _denied_cache_suffix(denied)
+        visibility = _product_visibility(denied)
         cached = _index_cache.get(cache_key)
         if cached is not None and cached[0] == key:
             # Workers can finish writing a lightcurve without changing the obslog.
-            visibility = _product_visibility(denied)
-            if all(_night_photometry_status(*night, visibility) == status for night, status in cached[2].items()):
+            if all(
+                (_night_photometry_status(*night, visibility), _latest_band_coverage(*night[:3], visibility)) == status
+                for night, status in cached[2].items()
+            ):
                 return HTMLResponse(cached[1])
 
         datasets, last_updated = _get_datasets_for_normalized_target(db, norm_name, denied)
@@ -1717,6 +1738,9 @@ def target_page(name: str = ""):
         except Exception as e:
             logger.warning("failed to check membership for %s: %s", norm_name, e)
 
+        for dataset in datasets:
+            dataset["coverage"] = _latest_band_coverage(dataset["instrument"], dataset["date"], dataset["object"], visibility)
+
         html = jinja.get_template("target.html").render(
             requested_name=name,
             target_name=norm_name,
@@ -1732,7 +1756,7 @@ def target_page(name: str = ""):
         )
 
         phot_statuses = {
-            (d["instrument"], d["date"], d["object"], tuple(d.get("telescopes", ()))): d["phot"]
+            (d["instrument"], d["date"], d["object"], tuple(d.get("telescopes", ()))): (d["phot"], d["coverage"])
             for d in datasets
         }
         _index_cache[cache_key] = (key, html, phot_statuses)
@@ -2918,6 +2942,7 @@ def photometry_page(inst: str = "", date: str = "", target: str = "", site: str 
     active_scope = None
     sel_run: str | None = None
     missing_run = ""
+    coverage = None
     previews: dict[str, dict] = {}
     nearby_preview: dict | None = None
     post_jd_range: dict | None = None
@@ -3021,6 +3046,8 @@ def photometry_page(inst: str = "", date: str = "", target: str = "", site: str 
             runs = [sel_run_desc]
 
         if sel_run is not None:
+            if not _run_has_active_job("photometry", inst, date, target, sel_run):
+                coverage = phot.read_band_coverage(inst, date, target, sel_run)
             run_key = sel_run or None  # "" → None for legacy
             if not (site or telescope or mode) and run_key in run_outputs:
                 # Reuse the outputs already computed by list_photometry_runs.
@@ -3159,7 +3186,7 @@ def photometry_page(inst: str = "", date: str = "", target: str = "", site: str 
         missing_run=missing_run,
         can_modify_run=_viewer_may_modify_run("photometry", inst, date, route_target, sel_run or ""),
         dates=dates, targets=targets,
-        outputs=outputs, previews=previews, image_info=image_info,
+        outputs=outputs, previews=previews, image_info=image_info, coverage=coverage,
         nearby_preview=nearby_preview,
         command=command, raw_missing=raw_missing,
         default_bands=phot.DEFAULT_BANDS,

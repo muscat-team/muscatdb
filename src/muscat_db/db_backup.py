@@ -58,14 +58,11 @@ class IntegrityError(RuntimeError):
 
 
 def backup_dir() -> Path:
-    """Where snapshots go: ``$MUSCAT_DB_BACKUP_DIR``, else ``$MUSCAT_TMPDIR``,
-    else ``~/temp`` (the project's standing backup location)."""
-    raw = (
-        os.environ.get("MUSCAT_DB_BACKUP_DIR")
-        or os.environ.get("MUSCAT_TMPDIR")
-        or str(Path.home() / "temp")
-    )
-    return Path(raw).expanduser()
+    """Durable directory shared by database backups and dedupe audits."""
+    override = os.environ.get("MUSCAT_DB_BACKUP_DIR")
+    if override:
+        return Path(override).expanduser()
+    return Path.home() / ".local" / "share" / "muscat-db" / "backups"
 
 
 def backup_keep() -> int:
