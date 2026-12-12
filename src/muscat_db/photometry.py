@@ -1598,7 +1598,7 @@ def list_photometry_runs(
     legacy = list_outputs(inst, date, target)
     run_outputs[None] = legacy
     legacy_dir = run_output_dir(inst, date, target)
-    if legacy.get("has_any"):
+    if legacy.get("has_any") or read_band_outcomes(legacy_dir, target):
         runs.append(RunDescriptor(
             run_id="",
             site="",
@@ -1620,7 +1620,7 @@ def list_photometry_runs(
                 continue
             out = list_outputs(inst, date, target, run_id=d.name)
             run_outputs[d.name] = out
-            if not out.get("has_any"):
+            if not out.get("has_any") and not read_band_outcomes(d, target):
                 continue
             meta = _read_run_meta(d)
             if meta.get("run_id") or meta.get("run_name"):
@@ -1752,6 +1752,17 @@ def _photometry_status_mtime(inst: str, date: str, target: str) -> float:
 def _get_status_mtime(inst: str, date: str, target: str, mtime: float) -> str:
     """Inner cached worker keyed on (inst, date, target, mtime)."""
     return _aggregate_photometry_status(inst, date, target)
+
+
+def coverage_runs(inst: str, date: str, target: str) -> list[RunDescriptor]:
+    """Use the product tree revision when looking up coverage on a target page."""
+    return _coverage_runs(inst, date, target, _photometry_status_mtime(inst, date, target))
+
+
+@register_cache(ttl=300)
+def _coverage_runs(inst: str, date: str, target: str, revision: float) -> list[RunDescriptor]:
+    runs, _ = list_photometry_runs(inst, date, target)
+    return runs
 
 
 def _aggregate_photometry_status(inst: str, date: str, target: str) -> str:
@@ -2885,13 +2896,8 @@ def _status_warnings(state: str, error_desc: str, path: Path | None = None) -> t
 _BAND_OUTCOMES_NAME = "band_outcomes.json"
 
 
-def read_band_outcomes(rdir: Path, target: str) -> dict[str, dict] | None:
-    """The per-band records prose2 wrote for ``target`` in ``rdir``, or None.
-
-    None covers a missing or unreadable file, a record version other than 1,
-    and a record of another target: legacy runs of several targets share one
-    results directory.
-    """
+def _read_band_report(rdir: Path, target: str) -> dict | None:
+    """Read this target's versioned prose2 report, including all-failed runs."""
     try:
         record = json.loads((rdir / _BAND_OUTCOMES_NAME).read_text())
     except (OSError, ValueError):
@@ -2901,7 +2907,62 @@ def read_band_outcomes(rdir: Path, target: str) -> dict[str, dict] | None:
     bands = record.get("bands")
     if not isinstance(bands, dict) or not all(isinstance(b, dict) for b in bands.values()):
         return None
-    return bands
+    return record
+
+
+def read_band_outcomes(rdir: Path, target: str) -> dict[str, dict] | None:
+    """Return the band records only when the report belongs to this target."""
+    report = _read_band_report(rdir, target)
+    return report["bands"] if report else None
+
+
+def read_band_coverage(inst: str, date: str, target: str, run_id: str) -> dict | None:
+    if inst not in INSTRUMENTS or not valid_date(date):
+        return None
+    try:
+        rdir = run_output_dir(inst, date, target, run_id)
+    except ValueError:
+        return None
+    report = _read_band_report(rdir, target)
+    if report and report["bands"]:
+        bands = report["bands"]
+        if any(row.get("outcome") not in ("usable", "failed") for row in bands.values()):
+            return None
+        usable = sum(row["outcome"] == "usable" for row in bands.values())
+        return {"label": f"{usable}/{len(bands)} usable bands", "bands": bands,
+                "test_run": report.get("test_run", False)}
+    # The web log is specific to this target and run even in a shared legacy
+    # directory. A source index of zero alone says nothing about localization.
+    log_path = _run_log_path(rdir, inst, date, target, run_id)
+    try:
+        revision = log_path.stat().st_mtime_ns
+    except OSError:
+        return None
+    return _historical_band_warning(log_path, revision)
+
+
+@register_cache(ttl=300)
+def _historical_band_warning(log_path: Path, revision: int) -> dict | None:
+    band = None
+    flagged = {}
+    try:
+        with log_path.open(errors="replace") as log:
+            for line in log:
+                start = re.search(r"\[([\w-]+)\] \d+ frames; building reference", line)
+                if start:
+                    band = start[1]
+                    flagged.pop(band, None)
+                elif band and ("Falling back to source 0 (brightest detected star)" in line
+                               or "defaulting to source 0 (brightest)" in line):
+                    flagged[band] = {"outcome": "unverified", "target_index": 0,
+                                     "identification_method": "brightest star fallback",
+                                     "failure_reason": "Catalog target unconfirmed"}
+    except OSError:
+        return None
+    if flagged:
+        return {"label": "Brightest-star fallback (" + ", ".join(flagged) + ")",
+                "bands": flagged, "test_run": False}
+    return None
 
 
 def _partial_warning(log: Path | None, inst: str, date: str, target: str, run_id: str = "") -> str:
@@ -3090,6 +3151,15 @@ def _persisted_status(inst: str, date: str, target: str, run_id: str = "") -> di
 
 
 def job_status(inst: str, date: str, target: str, run_id: str = "") -> dict:
+    status = _job_status(inst, date, target, run_id)
+    if status["state"] in ("done", "error", "none"):
+        coverage = read_band_coverage(inst, date, target, run_id)
+        if coverage:
+            status["band_outcomes"] = coverage["bands"]
+    return status
+
+
+def _job_status(inst: str, date: str, target: str, run_id: str = "") -> dict:
     """Poll a job and return its state plus its target-specific log tail.
 
     A zero exit status is still an error when the pipeline logged

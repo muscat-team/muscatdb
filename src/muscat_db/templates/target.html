@@ -111,6 +111,9 @@
               {% else %}
                 <span style="color: var(--red);" title="{% if dataset.telescopes %}Awaiting full photometry for one or more telescopes{% else %}No photometry or test-run only{% endif %}">N</span>
               {% endif %}
+              {% if dataset.coverage %}
+                <a href="/photometry?inst={{ dataset.instrument }}&amp;date={{ dataset.date }}&amp;target={{ dataset.object | urlencode }}&amp;run={{ dataset.coverage[0] | urlencode }}" title="Latest completed science run">{{ dataset.coverage[1] }}</a>
+              {% endif %}
             </td>
             <td style="text-align:center;">
               <a href="/transit-fit?inst={{ dataset.instrument }}&date={{ dataset.date }}&target={{ dataset.object | urlencode }}" title="transit fit" style="text-decoration:none;">📈</a>
