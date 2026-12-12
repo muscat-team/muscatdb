@@ -214,3 +214,17 @@ def test_exposure_handoff_uses_only_checked_stars(page, gaia, monkeypatch):
     expect(page.locator('#comps-section')).to_be_hidden()
     page.reload()
     expect(page.locator('#comps-section')).to_be_hidden()
+
+
+def test_optimize_sends_zero_margin_and_zero_magnitude_delta(page, gaia):
+    page.goto("/fov")
+    page.fill("#fov-target", "TOI-1000")
+    page.select_option("#fov-inst", "muscat3")
+    page.select_option("#fov-mag-mode", "relative")
+    page.fill("#fov-margin", "0")
+    page.fill("#fov-mag-delta", "0")
+    with page.expect_request("**/api/fov/optimize") as request:
+        page.click("#fov-run")
+    payload = request.value.post_data_json
+    assert payload["margin_arcsec"] == 0
+    assert payload["mag_delta"] == 0

@@ -111,6 +111,8 @@ def test_sync_jobs_queue_drain_stages_inputs_like_start_ttv_fit(tmp_path, monkey
             "ini_content": "[INIT]\n",
             "run_name": "r1",
             "planet_letters": "b",
+            "burn": 0,
+            "seed": 0,
             **_STALE_PRIORS,
         }}),
     }
@@ -149,6 +151,8 @@ def test_sync_jobs_queue_drain_stages_inputs_like_start_ttv_fit(tmp_path, monkey
         )
         assert i_path.parent != o_path
         assert not _PRIOR_FLAGS & set(cmd)
+        assert cmd[cmd.index("-b") + 1] == "0"
+        assert cmd[cmd.index("--seed") + 1] == "0"
     finally:
         for job in fake_jobs.values():
             job.logf.close()
@@ -305,3 +309,26 @@ def test_queue_drain_prep_failure_after_claim_errors_the_row_and_keeps_draining(
     finally:
         for job in fake_jobs.values():
             job.logf.close()
+
+
+def test_get_ttv_command_keeps_zero_burn_and_seed(tmp_path, monkeypatch):
+    monkeypatch.setenv("MUSCAT_TTV_DIR", str(tmp_path))
+    monkeypatch.setattr(ttv_fit, "_harmonic_prefix", lambda: ["harmonic"])
+
+    cmd = shlex.split(ttv_fit.get_ttv_command(
+        "TOI-123", {"run_name": "r1", "planet_letters": "b", "burn": 0, "seed": 0},
+    ))
+
+    assert cmd[cmd.index("-b") + 1] == "0"
+    assert cmd[cmd.index("--seed") + 1] == "0"
+
+
+def test_get_ttv_command_omits_missing_burn_and_seed(tmp_path, monkeypatch):
+    monkeypatch.setenv("MUSCAT_TTV_DIR", str(tmp_path))
+    monkeypatch.setattr(ttv_fit, "_harmonic_prefix", lambda: ["harmonic"])
+
+    for empty in (None, ""):
+        cmd = shlex.split(ttv_fit.get_ttv_command(
+            "TOI-123", {"run_name": "r1", "planet_letters": "b", "burn": empty, "seed": empty},
+        ))
+        assert "-b" not in cmd and "--seed" not in cmd
