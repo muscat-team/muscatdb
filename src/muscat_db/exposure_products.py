@@ -121,24 +121,31 @@ def _has_aperture_peak(rdir: Path) -> bool:
     return bool(match) and (int(match[1]), int(match[2])) >= _APERTURE_PEAK_VERSION
 
 
-def _products(inst: str, date: str, token: str) -> list[_Product]:
+def _products(inst: str, date: str, target: str) -> list[_Product]:
     """Light curves of the target's full runs, best first.
 
     Aperture peaks come before fixed-box ones, then newer files before older.
     """
+    token = target.replace(" ", "")
     pattern = re.compile(rf"{re.escape(token)}_{inst}_(.+)_\d{{6}}\.csv")
     products = []
-    runs, _ = photometry.list_photometry_runs(inst, date, token)
+    runs, _ = photometry.list_photometry_runs(inst, date, target)
     for run in runs:
         if run.run_type == "test":
             continue
-        rdir = photometry.run_output_dir(inst, date, token, run.run_id or None)
+        rdir = photometry.run_output_dir(inst, date, target, run.run_id or None)
+        coverage = photometry.read_band_coverage(inst, date, target, run.run_id)
+        excluded = {
+            _FILTER_BAND_ALIAS.get(name, name)
+            for name, row in coverage["bands"].items()
+            if row.get("outcome") in {"failed", "unverified"}
+        } if coverage else set()
         # Targets share the legacy directory, so its record may be another's.
         is_aperture_peak = not run.is_legacy and _has_aperture_peak(rdir)
         for path in rdir.glob("*.csv"):
             match = pattern.fullmatch(path.name)
             band = _FILTER_BAND_ALIAS.get(match[1]) if match else None
-            if band:
+            if band and band not in excluded:
                 products.append(_Product(path, band, is_aperture_peak, path.stat().st_mtime_ns))
     return sorted(products, key=lambda p: (p.is_aperture_peak, p.mtime_ns, p.path), reverse=True)
 
@@ -192,6 +199,8 @@ def _best_measurements(products: list[_Product]) -> dict[str, tuple[_Product, li
 def iter_product_rows(inst: str) -> Iterator[ProductSample]:
     """Yield the usable light-curve rows of one product per night, target and band.
 
+    Bands reported as failed or unverified are skipped. Historical products with
+    no band report or fallback warning remain eligible.
     Magnitudes are looked up once per target name for each call, misses included.
     """
     if inst not in PRODUCT_INSTRUMENTS:
@@ -201,8 +210,9 @@ def iter_product_rows(inst: str) -> Iterator[ProductSample]:
     with database.get_conn(database.db_path(), readonly=True, row_factory=sqlite3.Row) as conn:
         for date in photometry.output_dates(inst):
             sequences = _sequences(conn, inst, date)
-            for token in sorted({token for token, _ in sequences}):
-                products = [p for p in _products(inst, date, token) if (token, p.band) in sequences]
+            targets = {token: seq.target for (token, _), seq in sequences.items()}
+            for token, target in sorted(targets.items()):
+                products = [p for p in _products(inst, date, target) if (token, p.band) in sequences]
                 for band, (product, measurements) in _best_measurements(products).items():
                     sequence = sequences[token, band]
                     _, mags, source, is_approx, _ = magnitudes(sequence.target)

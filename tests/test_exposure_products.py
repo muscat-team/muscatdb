@@ -176,3 +176,25 @@ def test_missing_magnitude_yields_nothing(archive, monkeypatch):
 def test_other_instruments_are_refused(inst):
     with pytest.raises(ValueError, match="muscat3, muscat4"):
         list(products.iter_product_rows(inst))
+
+
+@pytest.mark.parametrize("evidence", ["web log", "band report"])
+def test_rejected_band_uses_next_product_or_drops_out(archive, evidence):
+    archive.observe(0)
+    archive.observe(0, band="rp")
+    older = archive.reduce("older", prose=APERTURE)
+    gp = archive.reduce("newer", prose=APERTURE)
+    rp = archive.reduce("newer", prose=APERTURE, band="rp")
+    if evidence == "web log":
+        log = photometry._run_log_path(gp.parent, "muscat3", DATE, "Test Star", "newer")
+        log.write_text("[gp] 10 frames; building reference\n"
+                       "Falling back to source 0 (brightest detected star)\n")
+    else:
+        (gp.parent / "band_outcomes.json").write_text(json.dumps({
+            "version": 1, "target": "Test Star",
+            "bands": {"gp": {"outcome": "failed"}, "rp": {"outcome": "usable"}},
+        }))
+
+    assert {s.product for s in samples()} == {older, rp}
+    older.unlink()
+    assert [s.product for s in samples()] == [rp]
