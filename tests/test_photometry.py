@@ -2959,6 +2959,79 @@ class TestRoutes:
         assert "toi = '5012.01'" in q
         assert "245728942" not in q
 
+    @pytest.mark.parametrize(("target", "planet", "expected"), [
+        ("V1298Tau", "", "b"), ("v1298 tau", "d", "d"),
+        ("V1298Taud", "", "d"), ("V1298 Tau", "e", None),
+        ("V1298 Tau d", "b", None),
+    ])
+    def test_transit_fit_archive_resolves_catalog_spelling_and_letter(
+        self, client, monkeypatch, mocker, tmp_path, target, planet, expected,
+    ):
+        from urllib.parse import parse_qs, urlsplit
+        import httpx
+        from muscat_db import web
+
+        rows = [{"pl_name": f"V1298 Tau {letter}", "hostname": "V1298 Tau",
+                 "pl_orbper": period} for letter, period in [("d", 12), ("b", 24)]]
+        from muscat_db import catalog as archive_catalog
+
+        path = tmp_path / "nexsci_pscomppars.csv"
+        path.write_text("pl_name,hostname\nV1298 Tau d,V1298 Tau\nV1298 Tau b,V1298 Tau\n")
+        monkeypatch.setattr(archive_catalog, "_NEXSCI_CATALOG_PATH", path)
+        monkeypatch.setattr(archive_catalog, "_nexsci_cache", {})
+
+        async def archive(url, **kwargs):
+            query = parse_qs(urlsplit(url).query)["query"][0]
+            # The archive compares the literal spelling, including spaces and case.
+            matches = [r for r in rows if f"hostname = '{r['hostname']}'" in query
+                       or f"pl_name = '{r['pl_name']}'" in query]
+            return httpx.Response(200, json=matches)
+
+        mocker.patch.object(web, "_async_get", side_effect=archive)
+        result = client.get("/api/transit-fit/query-archive",
+                            params={"target": target, "planet": planet}).json()
+        assert result["ok"] == bool(expected)
+        if expected:
+            assert result["pl_name"] == f"V1298 Tau {expected}"
+            assert result["params"]["period"] == {"b": 24, "d": 12}[expected]
+
+    def test_transit_fit_archive_local_host_prefers_lowest_planet(self, client, monkeypatch, tmp_path):
+        from muscat_db import web
+
+        data = tmp_path / "data"
+        data.mkdir(exist_ok=True)
+        (data / "nexsci_ps.csv").write_text(
+            "pl_name,pl_letter,hostname,hd_name,hip_name,tic_id,gaia_id,gaia_dr3_id,default_flag,pl_orbper\n"
+            "V1298 Tau d,d,V1298 Tau,,,,,,1,12\n"
+            "V1298 Tau b,b,V1298 Tau,,,,,,0,23\n"
+            "V1298 Tau b,b,V1298 Tau,,,,,,1,24\n"
+        )
+        monkeypatch.setattr(web, "HERE", tmp_path / "src" / "muscat_db")
+        result = client.get("/api/transit-fit/query-archive", params={"target": "v1298tau"}).json()
+        assert result["pl_name"] == "V1298 Tau b"
+        assert result["params"]["period"] == 24
+
+    def test_transit_fit_archive_card_selects_toi_candidate(self, client, multiplanet_toi_csv):
+        response = client.get("/api/transit-fit/query-archive",
+                              params={"target": "TOI-1404", "source": "toi", "planet": "c"})
+        assert response.json()["pl_name"] == "TOI-1404.02"
+
+    def test_transit_fit_archive_card_indexes_previous_fit_in_timer_order(self, client, monkeypatch, tmp_path):
+        from types import SimpleNamespace
+        from muscat_db import transit_fit as fit
+
+        monkeypatch.setattr(fit, "list_fit_runs", lambda *args: [SimpleNamespace(run_id="r1")])
+        monkeypatch.setattr(fit, "fit_output_dir", lambda *args: tmp_path)
+        (tmp_path / "fit.yaml").write_text("planets: db\n")
+        (tmp_path / "sys.yaml").write_text("planets:\n  b: {period: [24, 0.1]}\n  d: {period: [12, 0.1]}\n")
+        (tmp_path / "out").mkdir(exist_ok=True)
+        (tmp_path / "out/summary.csv").write_text("parameter,mean,sd\nror[0],0.1,0.01\nror[1],0.2,0.02\n")
+        result = client.get("/api/transit-fit/query-archive", params={
+            "target": "V1298Tau", "source": "previous", "inst": "muscat3", "date": "261001", "planet": "b",
+        }).json()
+        assert result["params"]["period"] == 24
+        assert result["params"]["ror"] == 0.2
+
     def test_transit_fit_query_archive_hip_target(self, client, mocker):
         import httpx
 
