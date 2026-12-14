@@ -68,7 +68,7 @@ from fastapi.exception_handlers import (
 from fastapi.exceptions import RequestValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from fastapi.middleware.gzip import GZipMiddleware
-from muscat_db import image_delivery
+from muscat_db import image_delivery, lamost
 from fastapi.responses import (
     FileResponse,
     HTMLResponse,
@@ -1939,10 +1939,6 @@ def _rows_within_radius(rows: list[dict], ra_deg: float, dec_deg: float, radius_
             kept.append(row)
     return kept
 
-# LAMOST DR11 TAP constants
-_LAMOST_TAP_URL = "https://www.lamost.org/dr11/v2.0/voservice/tap"
-_LAMOST_ARCHIVE_TABLE = "public.med_combined"
-
 
 @target_router.get("/eso-archive", response_class=JSONResponse)
 async def api_target_eso_archive(name: str = "", request: Request = None):
@@ -2143,109 +2139,52 @@ async def _query_eso_archive(name: str, request: Request | None):
     return JSONResponse(payload)
 
 
-# ── LAMOST DR11 TAP helper ──────────────────────────────────────────────
-
-
-def _parse_votable(xml_text: str) -> tuple[list[str], list[dict]]:
-    """Parse a VOTable XML response into (column_names, list_of_row_dicts)."""
-    import xml.etree.ElementTree as ET
-    root = ET.fromstring(xml_text)
-    ns = {"v": "http://www.ivoa.net/xml/VOTable/v1.3"}
-    fields = root.findall(".//v:FIELD", ns)
-    cols = [f.get("name") for f in fields]
-    data_rows = root.findall(".//v:TABLEDATA/v:TR", ns)
-    rows = []
-    for tr in data_rows:
-        vals = [td.text or "" for td in tr.findall("v:TD", ns)]
-        if len(vals) == len(cols):
-            rows.append(dict(zip(cols, vals)))
-    return cols, rows
-
-
 @target_router.get("/lamost-archive", response_class=JSONResponse)
-async def api_target_lamost_archive(name: str = "", request: Request = None):
-    """Query LAMOST DR11 MRS TAP for observations near the given target.
-
-    Uses coordinate-based cone search only (LAMOST does not support
-    name-resolution in TAP).  Falls back to the local catalog resolution.
-    """
+async def api_target_lamost_archive(name: str = ""):
+    """List LAMOST low- and medium-resolution spectra at the target's position."""
     norm_name = _normalize_target_name(name)
     if not norm_name:
         return JSONResponse({"ok": False, "error": "Target name is required"}, status_code=400)
 
-    # Resolve RA/Dec from local catalogs
     try:
-        import asyncio as _asyncio
-        from muscat_db.catalog import _resolve_archive_coords
-        resolved = await _asyncio.to_thread(_resolve_archive_coords, norm_name)
+        resolved = await asyncio.to_thread(resolve_target_astrometry, norm_name)
     except Exception as exc:
         logger.debug("LAMOST coordinate resolution failed for %s: %s", norm_name, exc)
         resolved = None
-
     if not resolved:
         return JSONResponse({
             "ok": False,
             "error": f"Could not resolve coordinates for '{norm_name}'",
         }, status_code=404)
 
-    ra_deg, dec_deg, coord_source = resolved
-    radius_deg = 1.0 / 60.0  # 1 arcmin
-
-    adql = (
-        "SELECT TOP 200 "
-        "obsid, ra, dec, obsdate, band, snr, designation, planid, spid, fiberid, spec "
-        f"FROM {_LAMOST_ARCHIVE_TABLE} "
-        "WHERE CONTAINS("
-        f"POINT(ra, dec), "
-        f"CIRCLE({ra_deg}, {dec_deg}, {radius_deg})"
-        ") = 1 "
-        "ORDER BY obsdate DESC"
-    )
-
-    # LAMOST TAP is normally sub-second, but the long-lived server occasionally
-    # sees a transient timeout (service blip or connection-pool contention while a
-    # concurrent slow query holds connections). Retry once — a fresh request gets a
-    # new connection. Bounded to a single retry so we never hammer the service.
-    columns: list = []
-    rows: list = []
-    timeout_exc: httpx.TimeoutException | None = None
-    for attempt in range(2):
-        try:
-            resp = await http_client.get_async_client().get(
-                _LAMOST_TAP_URL + "/sync",
-                params={"REQUEST": "doQuery", "LANG": "ADQL", "QUERY": adql},
-                timeout=30.0,
-            )
-            resp.raise_for_status()
-            columns, rows = _parse_votable(resp.text)
-            timeout_exc = None
-            break
-        except httpx.TimeoutException as exc:
-            timeout_exc = exc
-            logger.warning("LAMOST TAP timeout for %s (attempt %d/2)", norm_name, attempt + 1)
-        except httpx.HTTPStatusError as exc:
-            return JSONResponse({
-                "ok": False,
-                "error": f"LAMOST TAP returned HTTP {exc.response.status_code}",
-            }, status_code=502)
-        except Exception as exc:
-            # Non-empty message even for exceptions that stringify to "" (timeouts).
-            return JSONResponse({
-                "ok": False,
-                "error": f"LAMOST TAP query failed: {type(exc).__name__}: {exc}".rstrip(": "),
-            }, status_code=502)
-    if timeout_exc is not None:
+    radius = lamost.match_radius_arcsec(resolved["pmra"], resolved["pmdec"])
+    try:
+        rows, warning = await lamost.find_spectra(resolved["ra"], resolved["dec"], radius)
+    except httpx.TimeoutException:
         return JSONResponse({
             "ok": False,
             "error": "LAMOST TAP query timed out after two attempts (service slow or unreachable); please retry.",
         }, status_code=504)
+    except httpx.HTTPStatusError as exc:
+        return JSONResponse({
+            "ok": False,
+            "error": f"LAMOST TAP returned HTTP {exc.response.status_code}",
+        }, status_code=502)
+    except Exception as exc:
+        # Non-empty message even for exceptions that stringify to "".
+        return JSONResponse({
+            "ok": False,
+            "error": f"LAMOST TAP query failed: {type(exc).__name__}: {exc}".rstrip(": "),
+        }, status_code=502)
 
     return JSONResponse({
         "ok": True,
         "target": norm_name,
-        "query_method": f"cone ({coord_source}, 1 arcmin)",
+        "query_method": f"cone ({resolved['source']}, {radius:.1f} arcsec)",
+        "radius_arcsec": round(radius, 1),
+        "warning": warning,
         "total": len(rows),
-        "columns": columns,
+        "columns": lamost.COLUMNS,
         "rows": rows,
     })
 

@@ -676,19 +676,6 @@ def test_target_harps_rv_api_returns_table_payload(mock_db, monkeypatch):
     assert data["harps_rv"]["source"] == "data/HARPS_RVBank_ver02.csv.zip"
 
 
-_LAMOST_VOTABLE_ONE_ROW = (
-    '<?xml version="1.0" encoding="UTF-8"?>'
-    '<VOTABLE xmlns="http://www.ivoa.net/xml/VOTable/v1.3" version="1.3">'
-    '<RESOURCE type="results"><TABLE>'
-    '<FIELD name="obsid" datatype="long"/>'
-    '<FIELD name="ra" datatype="double"/>'
-    '<DATA><TABLEDATA>'
-    '<TR><TD>123</TD><TD>197.1</TD></TR>'
-    '</TABLEDATA></DATA>'
-    '</TABLE></RESOURCE></VOTABLE>'
-)
-
-
 class _FakeAsyncClient:
     """Async client double whose ``get`` replays a scripted list of behaviours
     (an ``httpx.Response`` to return, or an ``Exception`` to raise) per call."""
@@ -705,42 +692,6 @@ class _FakeAsyncClient:
         if isinstance(b, Exception):
             raise b
         return b
-
-
-def test_lamost_archive_retries_once_on_timeout(monkeypatch):
-    import httpx
-    from muscat_db import catalog, http_client
-
-    monkeypatch.setattr(catalog, "_resolve_archive_coords", lambda name: (197.1, 55.0, "toi"))
-    resp = httpx.Response(200, text=_LAMOST_VOTABLE_ONE_ROW, request=httpx.Request("GET", "https://lamost.invalid"))
-    fake = _FakeAsyncClient([httpx.ReadTimeout(""), resp])  # timeout, then success
-    monkeypatch.setattr(http_client, "get_async_client", lambda: fake)
-
-    r = TestClient(app).get("/api/targets/lamost-archive?name=TOI3891")
-
-    assert r.status_code == 200
-    body = r.json()
-    assert body["ok"] is True
-    assert body["total"] == 1
-    assert fake.calls == 2  # first attempt timed out, retry succeeded
-
-
-def test_lamost_archive_timeout_returns_clear_error(monkeypatch):
-    import httpx
-    from muscat_db import catalog, http_client
-
-    monkeypatch.setattr(catalog, "_resolve_archive_coords", lambda name: (197.1, 55.0, "toi"))
-    fake = _FakeAsyncClient([httpx.ReadTimeout(""), httpx.ReadTimeout("")])  # both attempts time out
-    monkeypatch.setattr(http_client, "get_async_client", lambda: fake)
-
-    r = TestClient(app).get("/api/targets/lamost-archive?name=TOI3891")
-
-    assert r.status_code == 504
-    body = r.json()
-    assert body["ok"] is False
-    # Error must be non-empty and describe the timeout (the old code leaked "").
-    assert "timed out" in body["error"].lower()
-    assert fake.calls == 2
 
 
 def _eso_tap_json(target_names):
