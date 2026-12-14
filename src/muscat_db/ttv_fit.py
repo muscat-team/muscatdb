@@ -179,7 +179,7 @@ def get_ttv_command(target: str, options: dict) -> str:
     if steps:
         cmd.extend(["--steps", str(steps)])
     burn = options.get("burn")
-    if burn:
+    if burn not in (None, ""):
         cmd.extend(["-b", str(burn)])
     thin = options.get("thin")
     if thin:
@@ -188,7 +188,7 @@ def get_ttv_command(target: str, options: dict) -> str:
     if nproc:
         cmd.extend(["--nproc", str(nproc)])
     seed = options.get("seed")
-    if seed:
+    if seed not in (None, ""):
         cmd.extend(["--seed", str(seed)])
     if options.get("non_transiting_outer"):
         cmd.append("-n")
@@ -593,7 +593,7 @@ def start_ttv_fit(
         if steps:
             cmd.extend(["--steps", str(steps)])
         burn = options.get("burn")
-        if burn:
+        if burn not in (None, ""):
             cmd.extend(["-b", str(burn)])
         thin = options.get("thin")
         if thin:
@@ -602,7 +602,7 @@ def start_ttv_fit(
         if nproc:
             cmd.extend(["--nproc", str(nproc)])
         seed = options.get("seed")
-        if seed:
+        if seed not in (None, ""):
             cmd.extend(["--seed", str(seed)])
         if options.get("non_transiting_outer"):
             cmd.append("-n")
@@ -1596,7 +1596,7 @@ def sync_jobs() -> None:
                 if steps:
                     cmd.extend(["--steps", str(steps)])
                 burn = opts.get("burn")
-                if burn:
+                if burn not in (None, ""):
                     cmd.extend(["-b", str(burn)])
                 thin = opts.get("thin")
                 if thin:
@@ -1605,7 +1605,7 @@ def sync_jobs() -> None:
                 if nproc:
                     cmd.extend(["--nproc", str(nproc)])
                 seed = opts.get("seed")
-                if seed:
+                if seed not in (None, ""):
                     cmd.extend(["--seed", str(seed)])
                 if opts.get("non_transiting_outer"):
                     cmd.append("-n")
