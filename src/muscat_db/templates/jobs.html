@@ -52,7 +52,8 @@
       {% if j.type == 'lco_archive_download' %}
       <td class="job-actions lco-actions-cell">
         {% if j.state == 'running' or j.state == 'pending' %}
-          <button class="btn sm danger" data-key="{{ j.key }}" data-type="lco_archive_download" data-run="{{ j.run_id }}" data-job-action="cancel">Cancel</button>
+          <button class="btn sm danger" data-key="{{ j.key }}" data-type="lco_archive_download" data-run="{{ j.run_id }}" data-job-action="cancel"{% if not j.can_cancel %}
+                  disabled title="Only the download's owner, an admin, or someone in the owner's group can cancel it"{% endif %}>Cancel</button>
         {% elif j.state == 'cancelling' %}
           <button class="btn sm" disabled="">Cancelling…</button>
         {% endif %}

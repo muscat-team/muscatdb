@@ -4392,6 +4392,8 @@ def test_lco_archive_download_cancel_endpoint(mock_db, monkeypatch):
         "instruments": ["sinistro"], "obsdates": ["230902"], "objects": ["WASP-12"],
         "dest_dirs": [], "started_at": 1700000000.0, "finished_at": None, "error": None,
     }
+    # The route looks the job up before cancelling it, to check who may (#533).
+    monkeypatch.setattr("muscat_db.lco.archive_download_status", lambda job_id: dict(snap, job_id=job_id, state="running"))
     monkeypatch.setattr("muscat_db.lco.cancel_archive_download", lambda job_id: dict(snap, job_id=job_id))
     r = TestClient(app).post("/api/lco/archive/download/c1/cancel")
     assert r.status_code == 200

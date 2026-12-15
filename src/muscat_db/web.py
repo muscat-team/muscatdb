@@ -6469,6 +6469,10 @@ def _test_request(record: dict, params: dict, plan_override: dict | None = None)
 def api_lco_test_ipp(observation_id: str, request: Request, payload: dict = Body(...)):
     try:
         record = _visible_test_record(observation_id)
+        # The dry-run stores the hash that gates submission, so it is a change
+        # to the record and not only a read.
+        if not _may_modify_test(record, _request_user(request)):
+            return JSONResponse({"ok": False, "error": "only the test's creator or an admin may dry-run it"}, status_code=403)
         rg, _plan = _test_request(record, payload, payload.get("plan_override"))
         ipp = lco.max_allowable_ipp(rg, _request_user(request))
         digest = lco.payload_hash(rg)
@@ -6488,6 +6492,10 @@ def api_lco_test_submit(observation_id: str, request: Request, payload: dict = B
         return JSONResponse({"ok": False, "error": "submission requires explicit confirm"}, status_code=400)
     try:
         record = _visible_test_record(observation_id)
+        # Submission uses the viewer's own LCO token but writes the request IDs
+        # and the plan onto this record, so it is the creator's or an admin's.
+        if not _may_modify_test(record, _request_user(request)):
+            return JSONResponse({"ok": False, "error": "only the test's creator or an admin may submit it"}, status_code=403)
         rg, plan = _test_request(record, payload, payload.get("plan_override"))
         digest = lco.payload_hash(rg)
         if not payload.get("dry_run_hash") or payload["dry_run_hash"] != digest or record["payload_hash"] != digest:
@@ -7183,9 +7191,41 @@ def api_lco_archive_download(request: Request, payload: dict = Body(...)):
         return _lco_error_response(e)
 
 
+def _visible_download(job_id: str) -> dict:
+    """The download job, or the 404 of an unknown ID when the viewer may not
+    see every dataset it fetches, so a hidden job answers like a missing one."""
+    job = lco.archive_download_status(job_id)
+    if not _visible_jobs([_lco_archive_download_row(job)]):
+        raise lco.LcoError("LCO archive download job not found", status=404)
+    return job
+
+
+def _may_cancel_download(owner: str | None) -> bool:
+    """Whether the viewer may cancel a download started by *owner* (#533).
+
+    The owner, an admin, or a user who shares an explicit group with the owner
+    may, as for a run (:mod:`muscat_db.run_ownership`). A download with no
+    owner differs from a run: it is admin-only for a signed-in viewer, and
+    stays cancellable with no identity at all (local unauthenticated use).
+    Seeing the download is checked separately.
+    """
+    user = _CURRENT_USER.get()
+    if _jobs_user_is_admin(user):
+        return True
+    owner = (owner or "").strip()
+    if not owner or owner.casefold() == "anonymous":
+        return not (user or "").strip()
+    return run_ownership.may_modify_run(_db_path(), user, False, owner)
+
+
 @lco_router.post("/archive/download/{job_id}/cancel", response_class=JSONResponse)
 def api_lco_archive_download_cancel(job_id: str):
     try:
+        if not _may_cancel_download(_visible_download(job_id).get("user_name")):
+            return JSONResponse(
+                {"ok": False, "error": "only the download's owner, an admin, or someone in the owner's group may cancel it"},
+                status_code=403,
+            )
         job = lco.cancel_archive_download(job_id)
         _persist_lco_archive_download_row(_lco_archive_download_row(job))
         return JSONResponse({"ok": True, **job})
@@ -7209,7 +7249,7 @@ def api_lco_archive_downloads():
 @lco_router.get("/archive/download/{job_id}", response_class=JSONResponse)
 def api_lco_archive_download_status(job_id: str):
     try:
-        job = lco.archive_download_status(job_id)
+        job = _visible_download(job_id)
         if job.get("state") in {"done", "error", "cancelled"}:
             _persist_lco_archive_download_row(_lco_archive_download_row(job))
         return JSONResponse({"ok": True, **job})
@@ -8707,11 +8747,15 @@ _RUN_JOB_TYPES = frozenset({"photometry", "transit_fit", "ttv_fit"})
 def _may_cancel_job_row(job: dict) -> bool:
     """Whether the viewer may cancel this live Jobs-page row (issue #272).
 
-    Only photometry, transit-fit and TTV rows are runs owned by someone; other
-    rows (LCO downloads) keep their existing behaviour, and a row that is not
-    live has nothing to cancel.
+    Photometry, transit-fit and TTV rows are runs owned by someone. An LCO
+    archive download follows :func:`_may_cancel_download` (#533). A row that is
+    not live has nothing to cancel.
     """
-    if job.get("type") not in _RUN_JOB_TYPES or job.get("state") not in ("running", "pending"):
+    if job.get("state") not in ("running", "pending"):
+        return True
+    if job.get("type") == "lco_archive_download":
+        return _may_cancel_download(job.get("user_name"))
+    if job.get("type") not in _RUN_JOB_TYPES:
         return True
     is_ttv = job["type"] == "ttv_fit"
     return _viewer_may_modify_run(
