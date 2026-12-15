@@ -285,7 +285,7 @@ def test_existing_user_during_sqlite_write(monkeypatch, tmp_path):
     monkeypatch.setenv("MUSCAT_DB_PATH", str(tmp_path / "users.db"))
     database.ensure_user("alice", display_name="Alice")
     get_conn = database.get_conn
-    monkeypatch.setattr(database, "get_conn", lambda: get_conn(timeout=0))
+    monkeypatch.setattr(database, "get_conn", lambda *args, **kwargs: get_conn(*args, **{**kwargs, "timeout": 0}))
     with get_conn() as writer:
         writer.execute("BEGIN IMMEDIATE")
         database.ensure_user("alice")
