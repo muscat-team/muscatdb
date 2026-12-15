@@ -3,6 +3,10 @@
 DR11 is queried over TAP, in both the medium-resolution (MRS) and
 low-resolution (LRS) tables. DR8 has no TAP service, so its cone search is used
 to add the LRS spectra that later releases no longer carry.
+
+Radial velocities are LAMOST's own DR11 ``rv``, shown as given: LAMOST leaves it
+blank for some low-S/N spectra that still have a redshift, so it is not derived
+from ``z``. The DR8 cone search returns no ``rv``, so DR8 rows have none.
 """
 
 from __future__ import annotations
@@ -22,14 +26,13 @@ logger = logging.getLogger(__name__)
 DR11_TAP_URL = "https://www.lamost.org/dr11/v2.0/voservice/tap/sync"
 DR8_CONE_URL = "https://www.lamost.org/dr8/v2.0/voservice/conesearch"
 MRS_TABLE, MRS_COLUMNS = "public.med_combined", "band, snr"
-LRS_TABLE, LRS_COLUMNS = "public.combined", "snrg, snri, z, z_err"
+LRS_TABLE, LRS_COLUMNS = "public.combined", "snrg, snri, rv, rv_err"
 TIMEOUT_S = 30.0
 
 # A fibre is about 3.3 arcsec across; the rest allows for catalogue offsets.
 MATCH_RADIUS_ARCSEC = 5.0
 # LAMOST input positions and ours can differ in epoch by up to J2000 to J2016.
 EPOCH_SPAN_YR = 16.0
-C_KM_S = 299792.458
 MISSING = -9999.0  # LAMOST's null, in numeric and ID columns alike
 
 COLUMNS = [
@@ -77,11 +80,11 @@ def _tap_params(table: str, columns: str, ra: float, dec: float, radius_deg: flo
     return {"REQUEST": "doQuery", "LANG": "ADQL", "QUERY": adql}
 
 
-def _velocity(redshift: str | None) -> str:
-    """c*z in km/s, which is how LAMOST defines its LRS rv; blank when missing."""
-    if not redshift or float(redshift) <= MISSING:
+def _velocity(value: str | None) -> str:
+    """A LAMOST velocity in km/s, blank when LAMOST gives none."""
+    if not value or float(value) <= MISSING:
         return ""
-    return f"{C_KM_S * float(redshift):.2f}"
+    return f"{float(value):.2f}"
 
 
 def _display_row(raw: dict, survey: str, release: str, ra: float, dec: float) -> dict:
@@ -92,8 +95,8 @@ def _display_row(raw: dict, survey: str, release: str, ra: float, dec: float) ->
         "gaia_source_id": "" if gaia.startswith("-") else gaia,
         "survey": survey,
         "release": release,
-        "rv_km_s": _velocity(raw.get("z")),
-        "rv_err_km_s": _velocity(raw.get("z_err")),
+        "rv_km_s": _velocity(raw.get("rv")),
+        "rv_err_km_s": _velocity(raw.get("rv_err")),
     }
 
 

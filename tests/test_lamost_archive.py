@@ -29,7 +29,8 @@ def _row(obsid, *, gaia=TARGET_GAIA, sep=0.5, **extra):
 
 MRS_NEIGHBOUR = _row(900, gaia=NEIGHBOUR_GAIA, sep=45.0, band="B", snr="75.0")
 MRS_TARGET = _row(901, obsdate="2020-01-01", band="R", snr="40.0")
-LRS_TARGET = _row(100, snrg="16.06", snri="99.25", z="-0.0001", z_err="0.00001")
+# rv is deliberately not c * z, so a velocity derived from z would show.
+LRS_TARGET = _row(100, snrg="16.06", snri="99.25", z="-0.0001", z_err="0.00001", rv="-31.5", rv_err="2.8")
 LRS_DR8_ONLY = _row(101, obsdate="2018-01-01", snrg="22.6", snri="59.0", z="-0.0002", z_err="0.00002")
 
 
@@ -86,7 +87,7 @@ def test_low_resolution_spectrum_is_listed_with_its_velocity(lookup):
     assert (row["obsid"], row["survey"], row["release"]) == ("100", "LRS", "DR11")
     assert row["gaia_source_id"] == TARGET_GAIA
     assert float(row["sep_arcsec"]) == pytest.approx(0.5, abs=0.05)
-    assert (row["rv_km_s"], row["rv_err_km_s"]) == ("-29.98", "3.00")  # c * z
+    assert (row["rv_km_s"], row["rv_err_km_s"]) == ("-31.50", "2.80")  # LAMOST's rv, not c * z
     assert set(row) >= set(body["columns"])
 
 
@@ -99,13 +100,20 @@ def test_surveys_are_merged_newest_first(lookup):
 def test_dr8_adds_only_spectra_missing_from_dr11(lookup):
     rows = lookup(FakeLamost(lrs=[LRS_TARGET], dr8=[LRS_TARGET, LRS_DR8_ONLY])).json()["rows"]
     assert [(r["obsid"], r["release"]) for r in rows] == [("101", "DR8"), ("100", "DR11")]
-    assert rows[0]["rv_km_s"] == "-59.96"
+    assert (rows[0]["rv_km_s"], rows[0]["rv_err_km_s"]) == ("", "")  # DR8 has z but no rv
 
 
 def test_missing_value_sentinels_are_blank(lookup):
-    bad = {**LRS_TARGET, "gaia_source_id": "-9999", "z": "-9999.0", "z_err": "-9999.0"}
+    bad = {**LRS_TARGET, "gaia_source_id": "-9999", "rv": "-9999.0", "rv_err": "-9999.0"}
     row = lookup(FakeLamost(lrs=[bad])).json()["rows"][0]
     assert (row["gaia_source_id"], row["rv_km_s"], row["rv_err_km_s"]) == ("", "", "")
+
+
+def test_velocity_left_blank_by_lamost_stays_blank(lookup):
+    """DR11 has a redshift but no rv for some low-S/N spectra (Kepler-210, obsid 154013250)."""
+    blank = {**LRS_TARGET, "rv": "", "rv_err": ""}
+    row = lookup(FakeLamost(lrs=[blank])).json()["rows"][0]
+    assert (row["rv_km_s"], row["rv_err_km_s"]) == ("", "")
 
 
 def test_radius_widens_with_proper_motion(lookup):
