@@ -1086,7 +1086,7 @@ class TestBackendEndpoints:
         web = WEB_PY.read_text()
         body = _py_function_src(web, "exposure_calculate")
         for key in ("instrument", "mags", "focus_mm", "airmass", "sat_frac",
-                    "mode", "exptime", "target_adu", "confmode"):
+                    "mode", "exptime", "target_peak", "peak_unit", "confmode"):
             assert f'"{key}"' in body, f"exposure_calculate ignores '{key}'"
 
     def test_fov_payload_keys_consumed(self):

@@ -303,11 +303,18 @@
             <option value="0.5">50% of full well</option>
             <option value="0.8">80% of full well</option>
             <option value="1.0">100% of full well</option>
-            <option value="custom">Custom ADU</option>
+            <option value="custom">Custom peak</option>
+          </select>
+        </div>
+        <div class="exp-field">
+          <label for="peak-unit">Peak unit <span class="help-icon" data-help="ADU is the raw detector count: electrons divided by the detector gain (1.8 e⁻/ADU for MuSCAT3 and MuSCAT4; 1.0 for Sinistro, SBIG and QHY600, so ADU and e⁻ agree there). BANZAI-reduced frames store electrons.">?</span></label>
+          <select id="peak-unit">
+            <option value="adu">ADU</option>
+            <option value="e">e⁻</option>
           </select>
         </div>
         <div class="exp-field" id="custom-adu-field" style="display:none;">
-          <label for="custom-adu">Target peak (ADU)</label>
+          <label for="custom-adu">Target peak (<span class="peak-unit-label">ADU</span>)</label>
           <input type="number" id="custom-adu" value="30000" min="1000" step="1000">
         </div>
       </div>
@@ -347,7 +354,7 @@
       </div>
       <p class="hint">Sky, read noise and dark current default to medians from up to 200 recent matching FITS headers
         for this instrument, site, band and readout mode. Edit them for your observing conditions.
-        Maximum cycle is your cadence limit. Uses the saturation fraction above; custom ADU limits are not supported here.</p>
+        Maximum cycle is your cadence limit. Uses the saturation fraction above; custom peak limits are not supported here.</p>
       <p id="recommend-defaults-status" class="hint" role="status"></p>
       <button class="btn primary" type="button" id="recommend-btn">Recommend settings</button>
       <button class="btn" type="button" id="recommend-reset">Reset recommendation inputs</button>
@@ -395,7 +402,7 @@
                 <th class="src-col">Source <span class="help-tooltip" title="Star used for this prediction, either the target or a comparison star.">?</span></th>
                 <th>Mag</th>
                 <th id="col-primary">Exp (s)</th>
-                <th>Peak (ADU) <span class="help-tooltip" title="Predicted counts in the brightest pixel at the listed exposure time.">?</span></th>
+                <th>Peak (<span class="peak-unit-label">ADU</span>) <span class="help-tooltip" title="Predicted counts in the brightest pixel at the listed exposure time.">?</span></th>
                 <th>Full well <span class="help-tooltip" title="Predicted peak as a percentage of full well, the saturation level for this band and readout mode.">?</span></th>
                 <th>FWHM (")</th>
                 <th>Status <span class="help-tooltip" title="Saturation risk from the Full well percentage: safe below 70%, near limit from 70%, saturated at 100% or more.">?</span></th>
@@ -447,7 +454,7 @@
       <li>the saturation level: the lowest <code>MAXLIN</code> seen in the last year, since cameras of one instrument differ (QHY600 units span 42,000&ndash;47,400 e⁻) and Sinistro's 2&times;2-binned mode saturates near twice the unbinned level;</li>
       <li>the default seeing: the 16th percentile of in-focus FWHM. Enter your own seeing to override it.</li>
     </ul>
-    <p>Until an instrument is calibrated in this database, a fit made from the muscat-db archive in October 2026 is used. SBIG frames carry no zeropoint, so its zeropoints are LCO's own exposure-time-calculator values. Checked against frames held out of the fit, the model predicts the measured in-focus peak with a median error within 0.1 dex and a 16the model predicts the measured in-focus peak to within about &plusmn;0.15 dex (median within 0.1 dex) for every LCO instrument.ndash;84% spread within about the model predicts the measured in-focus peak to within about &plusmn;0.15 dex (median within 0.1 dex) for every LCO instrument.plusmn;0.2 dex for every LCO instrument with zeropoints in its headers.</p>
+    <p>Until an instrument is calibrated in this database, a fit made from the muscat-db archive in October 2026 is used. SBIG frames carry no zeropoint, so its zeropoints are LCO's own exposure-time-calculator values. Checked against frames held out of the fit, the model predicts the measured in-focus peak with a median error within 0.1 dex and a 16&ndash;84% spread of about &plusmn;0.2 dex for every LCO instrument with zeropoints in its headers.</p>
 
     <h4>3. Airmass and focus</h4>
     <p>Extinction <code>k</code> (mag per airmass; 0.15 for <em>g</em>, 0.09 for <em>r</em>, ...) dims the star as airmass grows. Defocus widens the image by <code>c</code> arcsec per mm, lowering the peak as 1/FWHM². Where the archive holds no defocused frames (QHY600), defocus is assumed not to lower the peak, which errs toward a shorter, safe exposure.</p>
@@ -491,6 +498,12 @@
   var satFrac = document.getElementById('sat-frac');
   var customAduField = document.getElementById('custom-adu-field');
   var customAdu = document.getElementById('custom-adu');
+  var peakUnit = document.getElementById('peak-unit');
+  function peakUnitLabel(unit) { return unit === 'e' ? 'e⁻' : 'ADU'; }
+  function peakField(unit) { return unit === 'e' ? 'peak_electrons' : 'peak_adu'; }
+  function syncPeakUnitLabels() {
+    document.querySelectorAll('.peak-unit-label').forEach(function (el) { el.textContent = peakUnitLabel(peakUnit.value); });
+  }
   var calcBtn = document.getElementById('calc-btn');
   var calcPeakBtn = document.getElementById('calc-peak-btn');
   var calcStatus = document.getElementById('calc-status');
@@ -588,6 +601,12 @@
     saveState();
   });
   customAdu.addEventListener('input', saveState);
+  peakUnit.addEventListener('change', function () {
+    syncPeakUnitLabels();
+    saveState();
+    // Recalculate so the table, plot and custom target all use the new unit.
+    if (renderResults.lastData) calculate(renderResults.lastMode);
+  });
 
   // ---- State persistence ----
   function saveState() {
@@ -597,7 +616,7 @@
       localStorage.setItem(STORE_KEY, JSON.stringify({
         inst: selInst.value, confmode: selConfmode.value, target: targetName.value, mags: mags,
         magnitudeProvenance: magnitudeProvenance,
-        focus: focusMm.value, airmass: airmass.value, seeing: seeingInput.value, satFrac: satFrac.value, customAdu: customAdu.value,
+        focus: focusMm.value, airmass: airmass.value, seeing: seeingInput.value, satFrac: satFrac.value, customAdu: customAdu.value, peakUnit: peakUnit.value,
         showNarrow: showNarrow.checked, comps: currentComps,
         coeffView: coeffView, coeffParameter: coeffParameter,
         recommendation: recommendationState()
@@ -624,6 +643,8 @@
     if (s.seeing !== undefined) seeingInput.value = s.seeing;
     if (s.satFrac) { satFrac.value = s.satFrac; customAduField.style.display = s.satFrac === 'custom' ? '' : 'none'; }
     if (s.customAdu) customAdu.value = s.customAdu;
+    if (s.peakUnit === 'adu' || s.peakUnit === 'e') peakUnit.value = s.peakUnit;
+    syncPeakUnitLabels();
     if (s.showNarrow !== undefined) showNarrow.checked = s.showNarrow;
     if (s.coeffView === 'table' || s.coeffView === 'plot') coeffView = s.coeffView;
     if (s.coeffParameter === 'coef' || s.coeffParameter === 'fwhm_pix') coeffParameter = s.coeffParameter;
@@ -837,14 +858,15 @@
       instrument: inst, mags: mags,
       focus_mm: parseFloat(focusMm.value) || 0,
       airmass: parseFloat(airmass.value) || 1.1,
-      mode: mode
+      mode: mode,
+      peak_unit: peakUnit.value
     };
     if (CONFMODES_BY_INST[inst]) {
       payload.confmode = selConfmode.value || CONFMODES_BY_INST[inst][0][0];
     }
     if (seeingInput.value !== '') payload.seeing = parseFloat(seeingInput.value);
     if (mode === 'exptime') {
-      if (satFrac.value === 'custom') payload.target_adu = parseFloat(customAdu.value);
+      if (satFrac.value === 'custom') payload.target_peak = parseFloat(customAdu.value);
       else payload.sat_frac = parseFloat(satFrac.value);
     } else {
       payload.exptime = parseFloat(document.getElementById('calc-exptime').value || 30);
@@ -855,8 +877,9 @@
     if (extraSources.length) payload.extra_sources = extraSources;
 
     var plotLimit = satFrac.value === 'custom'
-      ? {field: 'peak_adu', label: 'Peak (ADU)', value: Number(customAdu.value)}
-      : {field: 'pct_full_well', label: 'Full well (%)', value: 100 * Number(satFrac.value)};
+      ? {field: peakField(peakUnit.value), label: 'Peak (' + peakUnitLabel(peakUnit.value) + ')',
+         suffix: ' ' + peakUnitLabel(peakUnit.value), value: Number(customAdu.value)}
+      : {field: 'pct_full_well', label: 'Full well (%)', suffix: '% full well', value: 100 * Number(satFrac.value)};
     var btn = mode === 'exptime' ? calcBtn : calcPeakBtn;
     var label = mode === 'exptime' ? 'Calculating' : 'Calculating';
     return withLoading(btn, label, function () {
@@ -960,7 +983,7 @@
     });
     var caption = document.createElement('p');
     caption.textContent = exposureMode ? 'Ring = shortest exposure in each band.'
-      : 'Dashed line = selected limit (' + limit.value + (field === 'peak_adu' ? ' ADU).' : '% full well).');
+      : 'Dashed line = selected limit (' + limit.value + limit.suffix + ').';
     resultsPlot.appendChild(caption);
   }
 
@@ -1014,7 +1037,7 @@
           (limitedByComp ? ' <span class="limiting-tag" title="A comparison star, not the target, is capping this exposure">⚠</span>' : '') + '</td>' +
         '<td class="mono">' + r.mag.toFixed(2) + '</td>' +
         '<td><strong>' + r.exptime.toFixed(1) + '</strong></td>' +
-        '<td class="mono">' + Number(r.peak_adu).toLocaleString() + '</td>' +
+        '<td class="mono">' + Number(r[peakField(data.peak_unit)]).toLocaleString() + '</td>' +
         '<td><div class="fw-wrap"><div class="fw-bar"><div class="fw-fill fill-' + cls + '" style="width:' + Math.min(pct, 100) + '%"></div></div>' +
           '<span class="fw-pct">' + pct.toFixed(0) + '%</span></div></td>' +
         '<td class="mono">' + r.fwhm_arcsec.toFixed(2) + '</td>' +
@@ -1194,7 +1217,7 @@
         '<div class="coeff-toolbar"><button type="button" class="coeff-view-btn active" data-view="table">Table</button>' +
         '<button type="button" class="coeff-view-btn" data-view="plot">Plot</button>' +
         '<select class="coeff-param" aria-label="Plot parameter"><option value="coef">Coefficient</option><option value="fwhm_pix">FWHM (pix)</option></select></div>' +
-        '<div class="coeff-table"><table class="th-tips" style="font-size:0.74rem;"><thead><tr><th>Band</th><th>Focus (mm) <span class="help-tooltip" title="Focus position used to group the calibration frames, in millimetres.">?</span></th><th>Coef <span class="help-tooltip" title="Peak-count calibration at this focus. The coefficient is log10 of the predicted peak ADU for a 60 s exposure at effective magnitude zero.">?</span></th><th>FWHM (pix)</th><th>N</th></tr></thead><tbody>';
+        '<div class="coeff-table"><table class="th-tips" style="font-size:0.74rem;"><thead><tr><th>Band</th><th>Focus (mm) <span class="help-tooltip" title="Focus position used to group the calibration frames, in millimetres.">?</span></th><th>Coef <span class="help-tooltip" title="Peak-count calibration at this focus. The coefficient is log10 of the predicted peak for a 60 s exposure at effective magnitude zero, in e⁻ for the archive-model instruments (MuSCAT3, MuSCAT4, Sinistro, SBIG, QHY600) and in ADU for MuSCAT and MuSCAT2.">?</span></th><th>FWHM (pix)</th><th>N</th></tr></thead><tbody>';
       data.coeffs.slice(0, 20).forEach(function (c) {
         t += '<tr><td>' + c.band + '</td><td>' + c.focus_mm + '</td><td>' + Number(c.coef).toFixed(3) + '</td><td>' + Number(c.fwhm_pix).toFixed(2) + '</td><td>' + c.n_frames + '</td></tr>';
       });
@@ -1362,7 +1385,7 @@
     var band = document.getElementById('rec-band').value;
     var mags = collectMags();
     if (mags[band] === undefined) { recommendStatus.textContent = 'Enter the target magnitude for ' + band; return; }
-    if (satFrac.value === 'custom') { recommendStatus.textContent = 'Select a saturation fraction above instead of Custom ADU'; return; }
+    if (satFrac.value === 'custom') { recommendStatus.textContent = 'Select a saturation fraction above instead of Custom peak'; return; }
     var payload = {instrument: selInst.value, band: band, mag: mags[band],
       site: document.getElementById('rec-site').value, sat_frac: Number(satFrac.value),
       mode: CONFMODES_BY_INST[selInst.value] ? selConfmode.value : document.getElementById('rec-muscat-mode').value,

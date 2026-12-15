@@ -70,6 +70,41 @@ def test_form_is_restored_after_navigation(page):
     assert all(page.input_value(f'.mag-input[data-band="{b}"]') == "" for b in MAGS)
 
 
+def _peak_cell(page, band: str = "rp") -> float:
+    return float(_results(page)[band][2].replace(",", ""))
+
+
+def test_custom_peak_follows_the_selected_unit(page):
+    page.goto(URL)
+    _fill_mags(page)
+    expect(page.locator("#peak-unit")).to_have_value("adu")
+    page.select_option("#sat-frac", "custom")
+    page.fill("#custom-adu", "30000")
+    with page.expect_response("**/api/exposure/calculate") as resp:
+        page.click("#calc-btn")
+    assert resp.value.request.post_data_json["peak_unit"] == "adu"
+    assert resp.value.request.post_data_json["target_peak"] == 30000
+    rp = next(r for r in resp.value.json()["results"] if r["band"] == "rp")
+    assert rp["peak_electrons"] == pytest.approx(30000 * 1.8, abs=2)  # MuSCAT3 detector gain
+    assert _peak_cell(page) == 30000
+    expect(page.locator("#results-table th").filter(has_text="Peak")).to_contain_text("Peak (ADU)")
+
+    # Switching the unit recalculates: the same number now means electrons.
+    with page.expect_response("**/api/exposure/calculate") as resp:
+        page.select_option("#peak-unit", "e")
+    assert resp.value.request.post_data_json["peak_unit"] == "e"
+    expect(page.locator("#results-table th").filter(has_text="Peak")).to_contain_text("Peak (e⁻)")
+    expect(page.locator("label[for=custom-adu]")).to_contain_text("Target peak (e⁻)")
+    assert _peak_cell(page) == 30000
+    rp_e = next(r for r in resp.value.json()["results"] if r["band"] == "rp")
+    assert rp_e["exptime"] < rp["exptime"]
+
+    page.goto("/jobs")
+    page.goto("/exposure")
+    expect(page.locator("#peak-unit")).to_have_value("e")
+    expect(page.locator("label[for=custom-adu]")).to_contain_text("Target peak (e⁻)")
+
+
 def test_lookup_reports_an_unreachable_catalog(page):
     page.goto(URL)
     page.click("#lookup-btn")

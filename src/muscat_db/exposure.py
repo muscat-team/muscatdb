@@ -303,6 +303,21 @@ def _electron_gain(instrument: str) -> float:
     return float(INSTRUMENT_PARAMS.get(instrument, {}).get("gain", 1.0))
 
 
+# Units a peak count can be given in: raw detector ADU or electrons.
+PEAK_UNITS = ("adu", "e")
+
+
+def detector_gain(instrument: str) -> float:
+    """Detector gain (e-/ADU): converts electrons to the raw ADU observers quote.
+
+    BANZAI frames are in electrons (header GAIN=1), but the raw detector
+    counts observers plan in -- e.g. MuSCAT3's peak_count_estimator -- are
+    electrons / gain (1.8 for muscat3/muscat4, as in prose2's .telescope
+    files). sinistro/sbig/qhy600 carry gain 1.0 here, so ADU = e- for them.
+    """
+    return float(INSTRUMENT_PARAMS.get(instrument, {}).get("gain", 1.0))
+
+
 # Approximate filter FWHM bandwidth, in nm. Placeholder values pending real
 # transmission-curve measurements; update here if exact filter specs become
 # available. Used to scale exposure time by filter width: a narrower filter
@@ -1661,7 +1676,7 @@ def _archive_model(instrument: str, band: str, confmode: str | None) -> exposure
 def _archive_result(instrument: str, band: str, mag: float, focus_mm: float, exptime: float,
                     airmass: float, confmode: str | None, seeing: float | None,
                     peak_e: float | None = None) -> dict:
-    """calc_peak's result shape from the archive model (all values in electrons)."""
+    """calc_peak's result shape from the archive model (peaks in e-, and in ADU at the detector gain)."""
     model = _archive_model(instrument, band, confmode)
     k = EXTINCTION.get(band, 0.10)
     rate = exposure_model.peak_rate(model, mag, airmass, k, focus_mm, seeing)
@@ -1673,8 +1688,7 @@ def _archive_result(instrument: str, band: str, mag: float, focus_mm: float, exp
     pct = peak_e / model.level * 100.0
     return {
         "band": band, "mag": mag, "exptime": round(exptime, 1), "focus_mm": focus_mm, "airmass": airmass,
-        # BANZAI products are in electrons (GAIN=1), so ADU and e- coincide.
-        "peak_adu": round(peak_e, 0), "peak_electrons": round(peak_e, 0),
+        "peak_adu": round(peak_e / detector_gain(instrument), 0), "peak_electrons": round(peak_e, 0),
         "fwhm_pix": round(fwhm / model.pixscale, 2), "fwhm_arcsec": round(fwhm, 2),
         "pct_full_well": round(pct, 1), "is_saturated": peak_e >= model.level,
         "full_well": model.level, "seeing_arcsec": round(seeing or model.seeing_good, 2),
@@ -1750,12 +1764,13 @@ def calc_exptime(
     confmode: str | None = None,
     seeing: float | None = None,
 ) -> dict:
-    """Estimate exposure time needed to reach a target peak ADU.
+    """Estimate exposure time needed to reach a target peak in detector ADU.
 
     Returns same dict as calc_peak but with exptime as the derived value.
     """
     if instrument in exposure_model.MODEL_INSTRUMENTS:
-        return _archive_result(instrument, band, mag, focus_mm, 0.0, airmass, confmode, seeing, peak_e=target_adu)
+        peak_e = target_adu * detector_gain(instrument)
+        return _archive_result(instrument, band, mag, focus_mm, 0.0, airmass, confmode, seeing, peak_e=peak_e)
     coeffs = load_coeffs(instrument)
     coef, fwhm_pix = get_coeff(instrument, band, focus_mm, coeffs)
     k = EXTINCTION.get(band, 0.10)
@@ -1850,10 +1865,11 @@ def calc_all_bands(
     sat_frac: float = 0.5,
     mode: str = "exptime",
     exptime: float | None = None,
-    target_adu: float | None = None,
+    target_peak: float | None = None,
     confmode: str | None = None,
     extra_sources: list[dict] | None = None,
     seeing: float | None = None,
+    peak_unit: str = "adu",
 ) -> dict:
     """Calculate for all bands, optionally across the target plus extra sources.
 
@@ -1863,8 +1879,9 @@ def calc_all_bands(
     Full well is looked up per band (see ``_full_well_gain``): muscat3/muscat4
     saturate at meaningfully different levels per band, so the sat_frac-derived
     target ADU is computed separately for each band rather than once for the
-    whole instrument. When ``target_adu`` is provided (custom ADU mode), it
-    overrides the sat_frac-derived target uniformly across all bands.
+    whole instrument. When ``target_peak`` is provided (custom peak mode), it
+    overrides the sat_frac-derived target uniformly across all bands;
+    ``peak_unit`` says whether it is in detector ADU ("adu") or electrons ("e").
 
     confmode: readout mode of a multi-site instrument (Sinistro
     "central_2k_2x2"/"full_frame", QHY600 "central30x30"/"full_frame"). It
@@ -1881,6 +1898,12 @@ def calc_all_bands(
     / ``is_target`` in the returned per-band dict; ``recommended_exptime`` is
     the minimum across every (source, band) pair, not just the target's.
     """
+    if peak_unit not in PEAK_UNITS:
+        raise ValueError(f"peak_unit must be one of {PEAK_UNITS}, not {peak_unit!r}")
+    gain = detector_gain(instrument)
+    target_adu = None
+    if target_peak is not None:
+        target_adu = target_peak / gain if peak_unit == "e" else target_peak
     sources = [{"label": "Target", "mags": mags}, *(extra_sources or [])]
 
     # Sort by band order: gp, rp, ip, zs, then narrow; ties broken by source
@@ -1897,11 +1920,8 @@ def calc_all_bands(
                 if target_adu is not None:
                     band_target_adu = target_adu
                 else:
-                    full_well_b = full_well_e(instrument, band, confmode)
-                    # full_well is in electrons; convert the sat_frac target back
-                    # to the frame's native units (electrons for BANZAI data, so
-                    # the factor is 1.0 -- not the CCD gain).
-                    band_target_adu = (full_well_b * sat_frac) / _electron_gain(instrument)
+                    # full_well is in electrons; calc_exptime takes detector ADU.
+                    band_target_adu = full_well_e(instrument, band, confmode) * sat_frac / gain
                 r = calc_exptime(instrument, band, mag, focus_mm, band_target_adu, airmass, confmode, seeing)
             else:
                 r = calc_peak(instrument, band, mag, focus_mm, exptime or 30.0, airmass, confmode, seeing)
@@ -1927,6 +1947,7 @@ def calc_all_bands(
         "airmass": airmass,
         "sat_frac": sat_frac,
         "mode": mode,
+        "peak_unit": peak_unit,
         "results": results,
         "recommended_exptime": round(rec, 1) if rec else None,
     }

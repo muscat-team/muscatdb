@@ -201,7 +201,7 @@ def test_muscat4_is_not_overpredicted(exposure_db):
 def test_exptime_round_trips_through_peak(exposure_db):
     exp = exposure.calc_exptime("muscat3", "rp", 11.0, 0.0, 50000.0, 1.3, seeing=1.8)
     peak = exposure.calc_peak("muscat3", "rp", 11.0, 0.0, exp["exptime"], 1.3, seeing=1.8)
-    assert peak["peak_electrons"] == pytest.approx(50000.0, rel=0.01)
+    assert peak["peak_adu"] == pytest.approx(50000.0, rel=0.01)
     assert exp["seeing_arcsec"] == 1.8 and exp["model_source"] == "default"
 
 
@@ -209,6 +209,41 @@ def test_calc_all_bands_targets_fraction_of_mode_level(exposure_db):
     result = exposure.calc_all_bands("sinistro", {"rp": 12.0}, 0.0, confmode="central_2k_2x2", sat_frac=0.5)
     row = result["results"][0]
     assert row["peak_electrons"] == pytest.approx(0.5 * row["full_well"], rel=0.01)
+
+
+# --- peak units: detector ADU vs electrons (#543) -----------------------------------
+
+def test_muscat3_peak_adu_is_electrons_over_detector_gain(exposure_db):
+    row = exposure.calc_peak("muscat3", "rp", 12.0, 0.0, 30.0)
+    assert row["peak_adu"] == pytest.approx(row["peak_electrons"] / 1.8, abs=1)
+
+
+def test_sinistro_peak_adu_equals_electrons_at_unit_gain(exposure_db):
+    row = exposure.calc_peak("sinistro", "rp", 12.0, 0.0, 30.0, confmode="central_2k_2x2")
+    assert row["peak_adu"] == row["peak_electrons"]
+
+
+def test_custom_target_in_adu_is_detector_adu(exposure_db):
+    row = exposure.calc_all_bands("muscat3", {"rp": 12.0}, 0.0, target_peak=30000.0)["results"][0]
+    assert row["peak_adu"] == pytest.approx(30000.0, abs=1)
+    assert row["peak_electrons"] == pytest.approx(30000.0 * 1.8, abs=2)
+
+
+def test_custom_target_in_electrons(exposure_db):
+    in_e = exposure.calc_all_bands("muscat3", {"rp": 12.0}, 0.0, target_peak=54000.0, peak_unit="e")["results"][0]
+    in_adu = exposure.calc_all_bands("muscat3", {"rp": 12.0}, 0.0, target_peak=30000.0)["results"][0]
+    assert in_e["peak_electrons"] == pytest.approx(54000.0, abs=1)
+    assert in_e["exptime"] == pytest.approx(in_adu["exptime"], abs=0.1)
+
+
+def test_saturation_fraction_is_unit_independent(exposure_db):
+    row = exposure.calc_all_bands("muscat3", {"rp": 12.0}, 0.0, sat_frac=0.5)["results"][0]
+    assert row["peak_electrons"] == pytest.approx(0.5 * row["full_well"], rel=0.01)
+
+
+def test_unknown_peak_unit_is_rejected(exposure_db):
+    with pytest.raises(ValueError):
+        exposure.calc_all_bands("muscat3", {"rp": 12.0}, 0.0, target_peak=30000.0, peak_unit="dn")
 
 
 # --- calibration ---------------------------------------------------------------------------
