@@ -3512,7 +3512,9 @@ def _fit_run_dir_exists(inst: str, date: str, target: str, run_id: str) -> bool:
 
 
 @transit_fit_router.get("/query-archive")
-async def transit_fit_query_archive(target: str, source: str = "nasa", inst: str = "", date: str = "", run_id: str = ""):
+async def transit_fit_query_archive(
+    target: str, source: str = "nasa", inst: str = "", date: str = "", run_id: str = "", planet: str = "",
+):
     if not (target or "").strip():
         return JSONResponse({"ok": False, "error": "Target name is required"}, status_code=400)
 
@@ -3582,6 +3584,29 @@ async def transit_fit_query_archive(target: str, source: str = "nasa", inst: str
         if resolved_tic_id:
             nasa_lookup_names.add(clean_archive_name(f"TIC {resolved_tic_id}"))
 
+    planet = planet.strip().lower()
+    if planet and not re.fullmatch("[a-z]", planet):
+        return JSONResponse({"ok": False, "error": "Expected a single planet letter"}, status_code=400)
+
+    def planet_missing():
+        return JSONResponse({"ok": False, "error": f"No parameters found for planet {planet} of '{target}'."})
+
+    def nasa_rank(pl_name, *aliases, default=False):
+        """Prefer the exact planet, then the lowest letter, then its default solution."""
+        name = clean_archive_name(pl_name)
+        letter = pl_name.rsplit(" ", 1)[-1].lower()
+        if planet and letter != planet:
+            return None
+        if name in nasa_lookup_names:
+            match = 0
+        elif any(clean_archive_name(alias) in nasa_lookup_names for alias in aliases if alias):
+            match = 1
+        elif is_planet_of_lookup_name(name):
+            match = 2
+        else:
+            return None
+        return match, letter if len(letter) == 1 else "~", pl_name, not default
+
     def get_unc(err1, err2):
         if err1 is None and err2 is None:
             return None
@@ -3602,6 +3627,8 @@ async def transit_fit_query_archive(target: str, source: str = "nasa", inst: str
         target_lower = target.lower()
         target_clean = re.sub(r"[^0-9a-zA-Z]", "", target_lower)
         target_num, target_sub = split_toi(target_lower)
+        if requested_sub is not None:
+            target_sub = requested_sub
         # split_toi pulls the same digits out of "TIC 2876" and "TOI 2876"; a
         # numeric-only comparison can't tell the catalogs apart, and a TIC ID
         # can equal an unrelated star's TOI host number (or vice versa). A
@@ -3632,6 +3659,9 @@ async def transit_fit_query_archive(target: str, source: str = "nasa", inst: str
                 toi = (row.get("toi") or "").strip()
                 planet_name = (row.get("planet name") or "").strip()
                 tic_id = (row.get("tic id") or "").strip()
+
+                if planet and split_toi(toi)[1] != target_sub:
+                    continue
 
                 # Match TOI by numeric value (handles leading zeros like toi02688 vs TOI-688)
                 if toi:
@@ -3725,59 +3755,25 @@ async def transit_fit_query_archive(target: str, source: str = "nasa", inst: str
                 params[k] = ""
         return {"params": params, "pl_name": toi_display}
 
-    def query_local_nasa(target: str) -> dict | None:
+    def query_local_nasa() -> dict | None:
         csv_path = pathlib.Path(HERE.parent.parent / "data" / "nexsci_ps.csv")
         if not csv_path.is_file():
             return None
             
         best_row_line = None
-        best_score = -1
-        
+        best_rank = None
+
         with open(csv_path, mode='r', encoding='utf-8', errors='ignore') as f:
             header_line = f.readline()
             for line in f:
                 parts = line.split(',', 9)
                 if len(parts) < 9:
                     continue
-                pl_name = parts[0].strip('"')
-                hostname = parts[2].strip('"')
-                hd_name = parts[3].strip('"')
-                hip_name = parts[4].strip('"')
-                tic_id = parts[5].strip('"')
-                
-                pl_clean = clean_archive_name(pl_name)
-                host_clean = clean_archive_name(hostname)
-                hip_clean = clean_archive_name(hip_name)
-                hd_clean = clean_archive_name(hd_name)
-                tic_clean = clean_archive_name(tic_id)
-                
-                score = -1
-                if pl_clean in nasa_lookup_names:
-                    score = 3
-                elif nasa_lookup_names.intersection(
-                    (host_clean, hip_clean, hd_clean, tic_clean),
-                ):
-                    score = 2
-                elif is_planet_of_lookup_name(pl_clean):
-                    score = 1
-                    
-                if score > -1:
-                    is_default = (parts[8].strip('"') == '1')
-                    if score > best_score:
-                        best_score = score
-                        best_row_line = line
-                    elif score == best_score:
-                        best_is_default = False
-                        if best_row_line:
-                            best_parts = best_row_line.split(',', 9)
-                            if len(best_parts) > 8:
-                                best_is_default = (best_parts[8].strip('"') == '1')
-                        if is_default and not best_is_default:
-                            best_row_line = line
-                            
-                    if best_score >= 2 and is_default:
-                        break
-                        
+                rank = nasa_rank(parts[0].strip('"'), *(v.strip('"') for v in parts[2:6]),
+                                 default=parts[8].strip('"') == '1')
+                if rank is not None and (best_rank is None or rank < best_rank):
+                    best_rank, best_row_line = rank, line
+
         if not best_row_line:
             return None
             
@@ -3844,6 +3840,19 @@ async def transit_fit_query_archive(target: str, source: str = "nasa", inst: str
             with open(sys_yaml) as f:
                 sys_cfg = yaml.safe_load(f) or {}
 
+        planets_cfg = sys_cfg.get("planets", {})
+        pl_key = next(iter(planets_cfg), "b")
+        summary_index = 0
+        if planet:
+            fit_yaml = rdir / "fit.yaml"
+            if fit_yaml.is_file():
+                order = (yaml.safe_load(fit_yaml.read_text()) or {}).get("planets", "")
+            else:
+                order = list(planets_cfg) if len(planets_cfg) == 1 else []
+            if not order or planet not in order or planet not in planets_cfg:
+                return planet_missing()
+            pl_key, summary_index = planet, order.index(planet)
+
         summary_rows: dict[str, dict] = {}
         summary_csv = rdir / "out" / "summary.csv"
         if summary_csv.is_file():
@@ -3863,12 +3872,10 @@ async def transit_fit_query_archive(target: str, source: str = "nasa", inst: str
                         idx = int(idx_str)
                     except ValueError:
                         continue
-                    if idx == 0:
+                    if idx == summary_index:
                         summary_rows[base] = rd
 
         star_cfg = sys_cfg.get("star", {})
-        planets_cfg = sys_cfg.get("planets", {})
-        pl_key = next(iter(planets_cfg)) if planets_cfg else "b"
         pl_cfg = planets_cfg.get(pl_key, {})
 
         def _f(v, default=None):
@@ -3939,8 +3946,14 @@ async def transit_fit_query_archive(target: str, source: str = "nasa", inst: str
     urlopen_is_mocked = hasattr(_async_get, "called")
 
     if source == "toi":
+        requested_sub = ord(planet) - ord("a") if planet else None
+        if requested_sub is not None:
+            _, sub = split_toi(query_target)
+            if requested_sub < 1 or (sub is not None and sub != requested_sub):
+                return planet_missing()
+
         if not urlopen_is_mocked:
-            local_res = query_local_tois(target)
+            local_res = query_local_tois(query_target)
             if local_res:
                 return JSONResponse({"ok": True, **local_res})
 
@@ -3964,9 +3977,14 @@ async def transit_fit_query_archive(target: str, source: str = "nasa", inst: str
         # answerable by a sibling planet of the same star.  Rebuild the canonical
         # designation and both narrow the query and harden the scoring with it.
         toi_host, toi_sub = split_toi(query_target)
+        if requested_sub is not None:
+            toi_sub = requested_sub
         exact_toi = f"{toi_host}.{toi_sub:02d}" if toi_host is not None and toi_sub is not None else ""
 
-        if exact_toi:
+        tic_card = planet and query_target.lower().startswith("tic") and toi_host is not None
+        if tic_card:
+            q = f"SELECT tid, {col_str} FROM toi WHERE tid = {toi_host}"
+        elif exact_toi:
             q = (
                 f"SELECT {col_str} FROM toi WHERE toi = {_adql_literal(exact_toi)}"
                 f" OR toidisplay LIKE {_adql_literal(f'%{exact_toi}%')}"
@@ -3987,7 +4005,10 @@ async def transit_fit_query_archive(target: str, source: str = "nasa", inst: str
                     r_toidisplay = str(row.get("toidisplay", "")).strip()
 
                     score = -1
-                    if exact_toi:
+                    if tic_card:
+                        if str(row.get("tid")) == str(toi_host) and split_toi(r_toi)[1] == toi_sub:
+                            score = 3
+                    elif exact_toi:
                         # Only the named candidate qualifies; a LIKE hit on a
                         # sibling stays unscored and is discarded below.
                         if split_toi(r_toi) == (toi_host, toi_sub):
@@ -4050,8 +4071,21 @@ async def transit_fit_query_archive(target: str, source: str = "nasa", inst: str
         return JSONResponse({"ok": True, "params": params, "pl_name": pl_name})
 
     else:
+        # TAP compares literal archive spellings. Recover the spaces and case
+        # from the nightly composite catalog before requesting the full priors.
+        names = _load_nexsci_catalog()["data"]
+        compact = "".join(query_target.split()).casefold()
+        canonical_condition = None
+        for column, archive_column in (("name", "pl_name"), ("host", "hostname")):
+            canonical = next((v for v in names[column] if "".join(v.split()).casefold() == compact), None)
+            if canonical:
+                canonical_condition = f"{archive_column} = {_adql_literal(canonical)}"
+                if column == "name":
+                    nasa_lookup_names = {clean_archive_name(canonical)}
+                break
+
         if not urlopen_is_mocked:
-            local_res = query_local_nasa(target)
+            local_res = query_local_nasa()
             if local_res:
                 return JSONResponse({"ok": True, **local_res})
 
@@ -4093,7 +4127,7 @@ async def transit_fit_query_archive(target: str, source: str = "nasa", inst: str
         if resolved_tic_id:
             conditions.append(f"tic_id = {_adql_literal(f'TIC {resolved_tic_id}')}")
 
-        q = f"SELECT {col_str} FROM pscomppars WHERE " + " OR ".join(conditions)
+        q = f"SELECT {col_str} FROM pscomppars WHERE " + (canonical_condition or " OR ".join(conditions))
 
         data = []
         url = 'https://exoplanetarchive.ipac.caltech.edu/TAP/sync?' + urllib.parse.urlencode({'query': q, 'format': 'json'})
@@ -4101,39 +4135,12 @@ async def transit_fit_query_archive(target: str, source: str = "nasa", inst: str
             response = await _async_get(url, headers={'User-Agent': 'Mozilla/5.0'})
             res = response.json()
             if res:
-                # Score and rank matching rows in memory
-                best_row = None
-                best_score = -1
-
+                best_rank = None
                 for row in res:
-                    pl_name = (row.get("pl_name") or "").strip()
-                    hostname = (row.get("hostname") or "").strip()
-                    hip_name = (row.get("hip_name") or "").strip()
-                    hd_name = (row.get("hd_name") or "").strip()
-                    tic_id = (row.get("tic_id") or "").strip()
-
-                    pl_clean = clean_archive_name(pl_name)
-                    host_clean = clean_archive_name(hostname)
-                    hip_clean = clean_archive_name(hip_name)
-                    hd_clean = clean_archive_name(hd_name)
-                    tic_clean = clean_archive_name(tic_id)
-
-                    score = -1
-                    if pl_clean in nasa_lookup_names:
-                        score = 3
-                    elif nasa_lookup_names.intersection(
-                        (host_clean, hip_clean, hd_clean, tic_clean),
-                    ):
-                        score = 2
-                    elif is_planet_of_lookup_name(pl_clean):
-                        score = 1
-
-                    if score > best_score:
-                        best_score = score
-                        best_row = row
-
-                if best_row:
-                    data = [best_row]
+                    rank = nasa_rank(row.get("pl_name") or "", row.get("hostname"), row.get("hip_name"),
+                                     row.get("hd_name"), row.get("tic_id"))
+                    if rank is not None and (best_rank is None or rank < best_rank):
+                        best_rank, data = rank, [row]
         except Exception:
             pass
 
