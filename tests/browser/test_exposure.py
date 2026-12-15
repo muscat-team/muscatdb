@@ -105,6 +105,16 @@ def test_custom_peak_follows_the_selected_unit(page):
     expect(page.locator("label[for=custom-adu]")).to_contain_text("Target peak (e⁻)")
 
 
+def test_custom_peak_saved_before_the_unit_selector_keeps_its_electrons(page):
+    # Seed from another page: /exposure saves its own state from async callbacks.
+    page.goto("/jobs")
+    page.evaluate("""localStorage.setItem('expcalc.v1', JSON.stringify(
+        {inst: 'muscat3', satFrac: 'custom', customAdu: '30000'}))""")
+    page.goto("/exposure")
+    expect(page.locator("#peak-unit")).to_have_value("e")
+    expect(page.locator("#custom-adu")).to_have_value("30000")
+
+
 def test_lookup_reports_an_unreachable_catalog(page):
     page.goto(URL)
     page.click("#lookup-btn")

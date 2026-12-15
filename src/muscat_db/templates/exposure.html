@@ -402,7 +402,7 @@
                 <th class="src-col">Source <span class="help-tooltip" title="Star used for this prediction, either the target or a comparison star.">?</span></th>
                 <th>Mag</th>
                 <th id="col-primary">Exp (s)</th>
-                <th>Peak (<span class="peak-unit-label">ADU</span>) <span class="help-tooltip" title="Predicted counts in the brightest pixel at the listed exposure time.">?</span></th>
+                <th>Peak (<span id="th-peak-unit">ADU</span>) <span class="help-tooltip" title="Predicted counts in the brightest pixel at the listed exposure time.">?</span></th>
                 <th>Full well <span class="help-tooltip" title="Predicted peak as a percentage of full well, the saturation level for this band and readout mode.">?</span></th>
                 <th>FWHM (")</th>
                 <th>Status <span class="help-tooltip" title="Saturation risk from the Full well percentage: safe below 70%, near limit from 70%, saturated at 100% or more.">?</span></th>
@@ -644,6 +644,8 @@
     if (s.satFrac) { satFrac.value = s.satFrac; customAduField.style.display = s.satFrac === 'custom' ? '' : 'none'; }
     if (s.customAdu) customAdu.value = s.customAdu;
     if (s.peakUnit === 'adu' || s.peakUnit === 'e') peakUnit.value = s.peakUnit;
+    // A custom peak saved before the unit selector existed was sent as electrons.
+    else if (s.customAdu) peakUnit.value = 'e';
     syncPeakUnitLabels();
     if (s.showNarrow !== undefined) showNarrow.checked = s.showNarrow;
     if (s.coeffView === 'table' || s.coeffView === 'plot') coeffView = s.coeffView;
@@ -846,6 +848,7 @@
   }
 
   // ---- Calculate ----
+  var calcSeq = 0;
   function calculate(mode) {
     var inst = selInst.value;
     if (!inst) { calcStatus.className = 'msg err'; calcStatus.textContent = 'Select an instrument'; return; }
@@ -882,11 +885,13 @@
       : {field: 'pct_full_well', label: 'Full well (%)', suffix: '% full well', value: 100 * Number(satFrac.value)};
     var btn = mode === 'exptime' ? calcBtn : calcPeakBtn;
     var label = mode === 'exptime' ? 'Calculating' : 'Calculating';
+    var seq = ++calcSeq;
     return withLoading(btn, label, function () {
       return fetch('/api/exposure/calculate', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
       }).then(function (r) { return r.json(); }).then(function (data) {
+        if (seq !== calcSeq) return;  // a newer calculation was started; drop this one
         if (!data.ok) { calcStatus.className = 'msg err'; calcStatus.textContent = 'Error: ' + (data.error || 'calculation failed'); return; }
         calcStatus.textContent = '';
         renderResults.plotLimit = plotLimit;
@@ -996,6 +1001,7 @@
     resultsContent.style.display = 'block';
     resultsBody.innerHTML = '';
     colPrimary.textContent = mode === 'exptime' ? 'Exp (s)' : 'Exp (s)';
+    document.getElementById('th-peak-unit').textContent = peakUnitLabel(data.peak_unit);
 
     // Remove any existing note divs (narrowband and muscat2)
     var resultsTableWrap = resultsTable.parentElement;

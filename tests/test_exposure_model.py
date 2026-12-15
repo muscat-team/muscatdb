@@ -281,6 +281,41 @@ def test_calculate_rejects_bad_seeing(exposure_db):
     assert r.status_code == 400 and "Seeing" in r.json()["error"]
 
 
+def test_calculate_rejects_unknown_peak_unit(exposure_db):
+    from muscat_db.web import app
+
+    r = TestClient(app).post("/api/exposure/calculate",
+                             json={"instrument": "muscat3", "mags": {"rp": 12}, "peak_unit": "dn"})
+    assert r.status_code == 400 and "peak_unit" in r.json()["error"]
+
+
+def test_calculate_rejects_the_retired_target_adu_key(exposure_db):
+    # A client still posting target_adu must not silently fall back to 50% full well.
+    from muscat_db.web import app
+
+    r = TestClient(app).post("/api/exposure/calculate",
+                             json={"instrument": "muscat3", "mags": {"rp": 12}, "target_adu": 30000})
+    assert r.status_code == 400 and "target_peak" in r.json()["error"]
+
+
+def test_calculate_saturation_fraction_reports_detector_adu(exposure_db):
+    from muscat_db.web import app
+
+    body = TestClient(app).post("/api/exposure/calculate",
+                                json={"instrument": "muscat3", "mags": {"rp": 12}, "sat_frac": 0.5}).json()
+    row = body["results"][0]
+    assert body["peak_unit"] == "adu"
+    assert row["peak_electrons"] == pytest.approx(0.5 * row["full_well"], rel=0.01)
+    assert row["peak_adu"] == pytest.approx(row["peak_electrons"] / 1.8, abs=1)
+
+
+def test_legacy_instrument_accepts_a_target_in_electrons(exposure_db):
+    gain = exposure.detector_gain("muscat2")
+    row = exposure.calc_all_bands("muscat2", {"rp": 12.0}, 0.0, target_peak=20000.0, peak_unit="e")["results"][0]
+    assert row["peak_electrons"] == pytest.approx(20000.0, abs=1)
+    assert row["peak_adu"] == pytest.approx(20000.0 / gain, abs=1)
+
+
 def test_calculate_uses_seeing(exposure_db):
     from muscat_db.web import app
 

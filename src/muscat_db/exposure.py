@@ -297,6 +297,8 @@ def _electron_gain(instrument: str) -> float:
     """Factor converting a measured native-unit peak to electrons.
 
     1.0 for BANZAI-reduced data (already electrons); the CCD gain otherwise.
+    Not the same as :func:`detector_gain`, which converts electrons to the
+    raw detector ADU an observer quotes.
     """
     if instrument in _ELECTRON_NATIVE_INSTRUMENTS:
         return 1.0
@@ -314,6 +316,8 @@ def detector_gain(instrument: str) -> float:
     counts observers plan in -- e.g. MuSCAT3's peak_count_estimator -- are
     electrons / gain (1.8 for muscat3/muscat4, as in prose2's .telescope
     files). sinistro/sbig/qhy600 carry gain 1.0 here, so ADU = e- for them.
+    Not the same as :func:`_electron_gain`, which converts a measured
+    frame's native units (already e- for BANZAI) to electrons.
     """
     return float(INSTRUMENT_PARAMS.get(instrument, {}).get("gain", 1.0))
 

@@ -4738,6 +4738,8 @@ def exposure_calculate(payload: dict = Body(...)):
     sat_frac = payload.get("sat_frac")
     mode = payload.get("mode", "exptime")
     exptime = payload.get("exptime")
+    if "target_adu" in payload:
+        return JSONResponse({"ok": False, "error": "target_adu was replaced by target_peak with peak_unit"}, status_code=400)
     target_peak = payload.get("target_peak")
     peak_unit = payload.get("peak_unit") or "adu"
     if peak_unit not in exp_calc.PEAK_UNITS:
