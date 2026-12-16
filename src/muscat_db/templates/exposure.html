@@ -645,7 +645,8 @@
     if (s.customAdu) customAdu.value = s.customAdu;
     if (s.peakUnit === 'adu' || s.peakUnit === 'e') peakUnit.value = s.peakUnit;
     // A custom peak saved before the unit selector existed was sent as electrons.
-    else if (s.customAdu) peakUnit.value = 'e';
+    // customAdu is always saved, so only a saved custom mode signals one.
+    else if (s.satFrac === 'custom') peakUnit.value = 'e';
     syncPeakUnitLabels();
     if (s.showNarrow !== undefined) showNarrow.checked = s.showNarrow;
     if (s.coeffView === 'table' || s.coeffView === 'plot') coeffView = s.coeffView;

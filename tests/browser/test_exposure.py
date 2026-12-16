@@ -115,6 +115,17 @@ def test_custom_peak_saved_before_the_unit_selector_keeps_its_electrons(page):
     expect(page.locator("#custom-adu")).to_have_value("30000")
 
 
+def test_saturation_fraction_state_saved_before_the_unit_selector_gets_adu(page):
+    # customAdu is always saved (the input has a default), so its presence
+    # alone does not mean the user worked with a custom peak.
+    page.goto("/jobs")
+    page.evaluate("""localStorage.setItem('expcalc.v1', JSON.stringify(
+        {inst: 'muscat3', satFrac: '0.5', customAdu: '30000'}))""")
+    page.goto("/exposure")
+    expect(page.locator("#sat-frac")).to_have_value("0.5")
+    expect(page.locator("#peak-unit")).to_have_value("adu")
+
+
 def test_lookup_reports_an_unreachable_catalog(page):
     page.goto(URL)
     page.click("#lookup-btn")
