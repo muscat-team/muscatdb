@@ -1014,11 +1014,23 @@ def test_ephemeris_imported_plot_point_scrolls_to_editable_table_row():
 # Endpoint coverage: frontend fetch targets have backend handlers
 # --------------------------------------------------------------------------- #
 
+def _app_routes(app):
+    """Every HTTP route of *app*, including those of included routers.
+
+    FastAPI 0.163 keeps an included router as one entry in ``app.routes``
+    rather than copying its routes there, so the list is walked with FastAPI's
+    own iterator.
+    """
+    from fastapi.routing import iter_route_contexts
+    from starlette.routing import Route
+
+    return [r for r in iter_route_contexts(app.routes) if isinstance(r.original_route, Route)]
+
+
 class TestBackendEndpoints:
     def test_photometry_endpoints(self):
         from muscat_db.web import app
-        from starlette.routing import Route
-        routes = [(r.path, r.methods) for r in app.routes if isinstance(r, Route)]
+        routes = [(r.path, r.methods) for r in _app_routes(app)]
         
         def assert_has_endpoint(path_suffix: str, method: str):
             for path, methods in routes:
@@ -1035,8 +1047,7 @@ class TestBackendEndpoints:
 
     def test_transit_fit_endpoints(self):
         from muscat_db.web import app
-        from starlette.routing import Route
-        routes = [(r.path, r.methods) for r in app.routes if isinstance(r, Route)]
+        routes = [(r.path, r.methods) for r in _app_routes(app)]
         
         def assert_has_endpoint(path_suffix: str, method: str):
             for path, methods in routes:
@@ -1050,8 +1061,7 @@ class TestBackendEndpoints:
 
     def test_jobs_endpoints(self):
         from muscat_db.web import app
-        from starlette.routing import Route
-        routes = [(r.path, r.methods) for r in app.routes if isinstance(r, Route)]
+        routes = [(r.path, r.methods) for r in _app_routes(app)]
         
         def assert_has_endpoint(path_suffix: str, method: str, exact: bool = True):
             for path, methods in routes:
@@ -1070,8 +1080,7 @@ class TestBackendEndpoints:
 
     def test_exposure_and_fov_and_lco_endpoints(self):
         from muscat_db.web import app
-        from starlette.routing import Route
-        handler_names = {r.endpoint.__name__ for r in app.routes if isinstance(r, Route)}
+        handler_names = {r.endpoint.__name__ for r in _app_routes(app)}
         for handler in (
             "exposure_calculate",
             "api_fov_optimize",
