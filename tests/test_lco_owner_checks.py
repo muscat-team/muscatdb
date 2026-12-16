@@ -43,9 +43,16 @@ _NOT_FOUND = "LCO archive download job not found"
 
 @pytest.fixture
 def lco_calls(monkeypatch):
-    """Stub the LCO calls and the request builder, and record each LCO call."""
+    """Stub the LCO calls and the request builder, and record each LCO call.
+
+    The stubbed builder returns the caller's plan override as the plan, as the
+    real one merges it, so a submit that wrote someone's edits would show.
+    """
     calls = []
-    monkeypatch.setattr(web, "_test_request", lambda record, params, override=None: ({"name": "TEST"}, record["plan"]))
+    monkeypatch.setattr(
+        web, "_test_request",
+        lambda record, params, override=None: ({"name": "TEST"}, override or record["plan"]),
+    )
     monkeypatch.setattr(lco, "max_allowable_ipp", lambda rg, user: calls.append(("ipp", user)) or {})
     monkeypatch.setattr(
         lco, "submit_requestgroup",
@@ -55,21 +62,26 @@ def lco_calls(monkeypatch):
     return calls
 
 
+_EDITED_PLAN = {"kind": "muscat3", "target": "OPENTGT", "exposure_time": 99}
+
+
 def _ipp(client, record, user):
     return client.post(f"/api/lco/test-observations/{record}/ipp", json={}, headers=_headers(user))
 
 
 def _submit(client, record, user, digest):
-    payload = {"confirm": True, "dry_run_hash": digest}
+    payload = {"confirm": True, "dry_run_hash": digest, "plan_override": _EDITED_PLAN}
     return client.post(f"/api/lco/test-observations/{record}/submit", json=payload, headers=_headers(user))
 
 
 def test_only_the_creator_or_an_admin_may_dry_run_a_test(client, db, lco_calls):
     record = _test_record(db, "OPENTGT", created_by="bob")
     _set_admin(db, "root")
+    # Sharing a group with the creator is not enough here, unlike for a run.
+    _make_group(db, "tess", "bob", "carol")
 
-    refused = _ipp(client, record, "alice")
-    assert refused.status_code == 403
+    for user in ("alice", "carol"):
+        assert _ipp(client, record, user).status_code == 403, user
     assert lco_calls == []
     stored = test_observations.get_record(record)
     assert (stored["state"], stored["payload_hash"]) == ("draft", "")
@@ -82,18 +94,37 @@ def test_only_the_creator_or_an_admin_may_dry_run_a_test(client, db, lco_calls):
 def test_only_the_creator_or_an_admin_may_submit_a_test(client, db, lco_calls):
     record = _test_record(db, "OPENTGT", created_by="bob")
     _set_admin(db, "root")
+    _make_group(db, "tess", "bob", "carol")
     digest = _ipp(client, record, "bob").json()["payload_hash"]
+    plan = test_observations.get_record(record)["plan"]
     lco_calls.clear()
 
-    refused = _submit(client, record, "alice", digest)
-    assert refused.status_code == 403
+    for user in ("alice", "carol"):
+        assert _submit(client, record, user, digest).status_code == 403, user
     assert lco_calls == []
     stored = test_observations.get_record(record)
     assert (stored["state"], stored["request_ids"]) == ("validated", [])
+    # The refused submit carried plan edits; none reached the creator's record.
+    assert stored["plan"] == plan != _EDITED_PLAN
 
     assert _submit(client, record, "bob", digest).status_code == 200
     assert lco_calls == [("submit", "bob")]
-    assert test_observations.get_record(record)["state"] == "submitted"
+    stored = test_observations.get_record(record)
+    assert (stored["state"], stored["plan"]) == ("submitted", _EDITED_PLAN)
+
+
+def test_a_test_on_a_hidden_target_cannot_be_dry_run_or_submitted(client, db, lco_calls):
+    record = _test_record(db, "HIDDENTGT", created_by="alice")
+    _set_admin(db, "root")
+    digest = _ipp(client, record, "root").json()["payload_hash"]
+    before = test_observations.get_record(record)
+    lco_calls.clear()
+
+    # alice is denied the proposal: the record answers like one that does not exist.
+    for response in (_ipp(client, record, "alice"), _submit(client, record, "alice", digest)):
+        assert response.status_code == 404
+    assert lco_calls == []
+    assert test_observations.get_record(record) == before
 
 
 def test_an_admin_may_submit_another_users_test(client, db, lco_calls):
