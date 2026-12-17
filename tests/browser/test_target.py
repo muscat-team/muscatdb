@@ -440,3 +440,20 @@ def test_night_needs_full_photometry_from_each_observed_telescope(page, live_ser
     second.unlink()
     page.reload()
     expect(phot).to_contain_text('N')
+
+
+def test_lamost_rows_link_to_their_own_survey_and_release(page):
+    columns = ["sep_arcsec", "survey", "release", "obsid"]
+    rows = [dict(zip(columns, values)) for values in (
+        ("0.5", "MRS", "DR11", "901"), ("0.5", "LRS", "DR11", "100"), ("0.5", "LRS", "DR8", "101"))]
+    page.route("**/api/targets/lamost-archive?**", lambda route: route.fulfill(json={
+        "ok": True, "total": 3, "radius_arcsec": 5.0, "warning": "DR8 note", "columns": columns, "rows": rows}))
+    text = _open_section(page, "lamost-archive-details")
+    assert "Matched within 5 arcsec. DR8 note" in text
+    links = page.locator("#lamost-archive-table tbody a")
+    base = "https://www.lamost.org"
+    assert [links.nth(i).get_attribute("href") for i in range(links.count())] == [
+        f"{base}/dr11/v2.0/medspectrum/fits/901?token=",
+        f"{base}/dr11/v2.0/spectrum/fits/100?token=",
+        f"{base}/dr8/v2.0/spectrum/fits/101?token=",
+    ]
