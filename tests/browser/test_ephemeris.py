@@ -215,6 +215,10 @@ def test_ttv_amplitude_starts_from_the_largest_o_minus_c(page):
 def _seed_amplitudes(page, results) -> dict:
     """Generate the [INIT] block from a given linear-fit result and parse it."""
     _set_planets(page, [('b', '10'), ('c', '15.2')])
+    # Editing a planet queues the page's own fit, whose answer replaces
+    # fitResults and the INI. Let it finish before injecting a result.
+    page.wait_for_function(
+        "computeFitTimer === null && getComputedStyle(document.getElementById('loader')).display === 'none'")
     page.evaluate("results => { fitResults = results; rebuildINI(false); }", results)
     return _ini(page)
 
