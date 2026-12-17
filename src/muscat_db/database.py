@@ -2619,6 +2619,14 @@ def ensure_user(username: str | None, *, display_name: str | None = None) -> Non
     username = _clean_username(username)
     display_name = (display_name or username).strip() or username
     with get_conn() as conn:
+        # Existing accounts only need a read, even while another writer is active.
+        has_users = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='users'"
+        ).fetchone()
+        if has_users and conn.execute(
+            "SELECT 1 FROM users WHERE username = ?", (username,)
+        ).fetchone():
+            return
         _ensure_users_schema(conn)
         conn.execute(
             "INSERT OR IGNORE INTO users (username, display_name) VALUES (?, ?)",

@@ -277,3 +277,44 @@ def test_auth_gate_ignores_a_host_header_that_forges_a_public_path(monkeypatch):
         assert client.get(
             "/api/jobs/status", headers={"Host": forged}
         ).status_code == 401, f"Host={forged!r} bypassed the auth gate"
+
+
+def test_existing_user_during_sqlite_write(monkeypatch, tmp_path):
+    from muscat_db import database
+
+    monkeypatch.setenv("MUSCAT_DB_PATH", str(tmp_path / "users.db"))
+    database.ensure_user("alice", display_name="Alice")
+    get_conn = database.get_conn
+    monkeypatch.setattr(database, "get_conn", lambda *args, **kwargs: get_conn(*args, **{**kwargs, "timeout": 0}))
+    with get_conn() as writer:
+        writer.execute("BEGIN IMMEDIATE")
+        database.ensure_user("alice")
+        assert writer.execute("SELECT display_name FROM users").fetchall() == [("Alice",)]
+
+
+def test_auth_database_calls_run_outside_event_loop(monkeypatch):
+    import asyncio
+
+    from muscat_db import web
+
+    calls = []
+
+    def check_thread(operation):
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            calls.append((operation, "worker"))
+        else:
+            calls.append((operation, "event loop"))
+
+    def resolve(*args):
+        check_thread("resolve")
+        return "alice", "ok"
+
+    monkeypatch.setattr(web, "resolve_forwarded_identity", resolve)
+    monkeypatch.setattr(web, "ensure_user", lambda user: check_thread("ensure"))
+    client = TestClient(app, client=("127.0.0.1", 12345))
+    response = client.get("/whoami", headers={"X-Forwarded-User": "alice"})
+    assert response.status_code == 200
+    assert response.json() == {"user": "alice"}
+    assert calls == [("resolve", "worker"), ("ensure", "worker")]

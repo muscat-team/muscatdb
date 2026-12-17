@@ -652,8 +652,8 @@ async def _nginx_auth_middleware(request: Request, call_next):
         return await call_next(request)
     client_host = request.client.host if request.client else None
     forwarded = request.headers.get("X-Forwarded-User")
-    user, identity = resolve_forwarded_identity(
-        forwarded, client_host, request.headers.get(PROXY_SECRET_HEADER)
+    user, identity = await asyncio.to_thread(
+        resolve_forwarded_identity, forwarded, client_host, request.headers.get(PROXY_SECRET_HEADER)
     )
     if forwarded and user is None and identity not in (UNKNOWN_EMAIL, ADMIN_EMAIL):
         logger.warning(
@@ -689,7 +689,7 @@ async def _nginx_auth_middleware(request: Request, call_next):
             return _csrf_error()
         if user:
             try:
-                ensure_user(user)
+                await asyncio.to_thread(ensure_user, user)
             except (UserSettingsError, sqlite3.Error) as exc:
                 logger.warning("could not ensure user row for %s: %s", user, exc)
         response = await call_next(request)
