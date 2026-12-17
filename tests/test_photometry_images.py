@@ -104,11 +104,11 @@ def test_preview_cache_prunes_to_budget(artifact, monkeypatch):
     (first,) = root.glob('*.png')
     limit = int(first.stat().st_size * 2.5)
     monkeypatch.setattr(image_delivery, '_CACHE_LIMIT', limit)
-    for color in ('blue', 'green', 'black'):
+    for color, accept in [('blue', 'image/png'), ('green', 'image/webp'), ('black', 'image/png')]:
         Image.new('RGB', (1600, 800), color).save(path)
-        assert client.get(url + '?preview_width=480').status_code == 200
-    cached = list(root.glob('*.png'))
-    assert cached
+        assert client.get(url + '?preview_width=480', headers={'Accept': accept}).status_code == 200
+    cached = list(root.glob('*.png')) + list(root.glob('*.webp'))
+    assert {p.suffix for p in cached} == {'.png', '.webp'}
     assert sum(p.stat().st_size for p in cached) <= limit
     assert not first.exists()  # the oldest preview is evicted first
 
@@ -156,3 +156,35 @@ def test_rgba_preview_preserves_alpha(artifact):
     assert preview.mode == 'RGBA'
     assert preview.size == (480, 240)
     assert preview.getpixel((240, 120))[3] == 128
+
+
+def test_browser_gets_smaller_lossless_webp_preview(artifact):
+    client, path, url = artifact
+    Image.new('RGBA', (1600, 800), (10, 20, 30, 128)).save(path)
+    url += '?preview_width=480'
+    png = client.get(url)
+    accept = {'Accept': 'image/avif,image/webp,image/*,*/*;q=0.8'}
+    webp = client.get(url, headers={**accept, 'If-None-Match': png.headers['etag']})
+    assert webp.status_code == 200
+    assert webp.headers['content-type'] == 'image/webp'
+    assert png.headers['content-type'] == 'image/png'
+    assert png.headers['vary'].lower() == webp.headers['vary'].lower() == 'accept'
+    assert webp.headers['etag'] != png.headers['etag']
+    assert len(webp.content) < len(png.content)
+    original_pixels = Image.open(io.BytesIO(png.content)).convert('RGBA')
+    preview_pixels = Image.open(io.BytesIO(webp.content)).convert('RGBA')
+    assert preview_pixels.size == original_pixels.size == (480, 240)
+    assert preview_pixels.tobytes() == original_pixels.tobytes()
+    cached = client.get(url, headers={**accept, 'If-None-Match': webp.headers['etag']})
+    assert cached.status_code == 304
+    assert cached.headers['vary'].lower() == 'accept'
+    assert not cached.content
+
+
+def test_high_bit_depth_preview_uses_png(artifact):
+    client, path, url = artifact
+    Image.new('I;16', (480, 240), 50_000).save(path)
+    response = client.get(url + '?preview_width=480', headers={'Accept': 'image/webp,image/png'})
+    assert response.status_code == 200
+    assert response.headers['content-type'] == 'image/png'
+    assert Image.open(io.BytesIO(response.content)).getpixel((240, 120)) == 50_000

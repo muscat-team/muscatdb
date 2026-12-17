@@ -14,11 +14,14 @@ import tempfile
 import threading
 
 from fastapi import HTTPException, Request
-from PIL import Image, UnidentifiedImageError
+from PIL import Image, UnidentifiedImageError, features
 from starlette.responses import FileResponse, Response
 
 WIDTHS = (480, 960, 1560)
 _IMAGE_TYPES = {'.png': 'image/png', '.gif': 'image/gif'}
+_PREVIEW_VERSIONS = {'png': 'png-v2', 'webp': 'webp-v1'}
+_WEBP_AVAILABLE = features.check('webp')
+_WEBP_MAX_DIMENSION = 16_383
 _CACHE_LIMIT = 256 * 1024 * 1024
 _ENCODE_LOCK = threading.Lock()
 
@@ -29,16 +32,16 @@ def _stamp(path: Path) -> tuple[int, int, int]:
 
 
 @lru_cache(maxsize=1024)
-def _dimensions(path: Path, stamp: tuple[int, int, int]) -> tuple[int, int]:
+def _image_header(path: Path, stamp: tuple[int, int, int]) -> tuple[int, int, str]:
     with Image.open(path) as im:
-        return im.size
+        return im.width, im.height, im.mode
 
 
 def metadata(path: Path) -> dict:
     """Read headers only; a partially written product must not break the page."""
     try:
         stamp = _stamp(path)
-        width, height = _dimensions(path, stamp)
+        width, height, _ = _image_header(path, stamp)
         return {'width': width, 'height': height, 'version': str(stamp[0]),
                 'variants': [(w, min(w, width)) for i, w in enumerate(WIDTHS)
                              if i == 0 or width > WIDTHS[i - 1]]}
@@ -53,11 +56,25 @@ def _read_cached(dest: Path) -> bytes | None:
         return None
 
 
-def _preview(path: Path, width: int, stamp: tuple[int, int, int]) -> bytes:
+def _preview_format(path: Path, width: int, stamp: tuple[int, int, int], request: Request) -> str:
+    # Require an explicit browser advertisement. A wildcard alone keeps PNG
+    # for API clients, and a WebP entry with quality zero does not opt in.
+    accepted = {media.strip() for media in request.headers.get('accept', '').lower().split(',')}
+    if not _WEBP_AVAILABLE or 'image/webp' not in accepted:
+        return 'png'
+    source_width, source_height, mode = _image_header(path, stamp)
+    height = round(source_height * min(1, width / source_width))
+    if mode.startswith('I') or mode == 'F' or height > _WEBP_MAX_DIMENSION:
+        return 'png'
+    return 'webp'
+
+
+def _preview(path: Path, width: int, stamp: tuple[int, int, int], format_: str) -> bytes:
     root = Path(os.environ.get('MUSCAT_TMPDIR', str(Path.home() / 'temp'))).expanduser() / 'image-previews'
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
-    key = hashlib.sha256(f'png-v2:{path.resolve()}:{stamp}:{width}'.encode()).hexdigest()
-    dest = root / (key + '.png')
+    version = _PREVIEW_VERSIONS[format_]
+    key = hashlib.sha256(f'{version}:{path.resolve()}:{stamp}:{width}'.encode()).hexdigest()
+    dest = root / f'{key}.{format_}'
     cached_bytes = _read_cached(dest)
     if cached_bytes is not None:
         return cached_bytes
@@ -80,13 +97,20 @@ def _preview(path: Path, width: int, stamp: tuple[int, int, int]) -> bytes:
                     im = im.convert('RGB')
                 im.thumbnail((width, max(1, round(im.height * min(1, width / im.width)))), Image.Resampling.LANCZOS)
                 buf = io.BytesIO()
-                im.save(buf, format='PNG', compress_level=3)
+                if format_ == 'webp':
+                    im.save(buf, format='WEBP', lossless=True, method=0, exact=True,
+                            icc_profile=im.info.get('icc_profile') or b'')
+                else:
+                    im.save(buf, format='PNG', compress_level=3)
                 data = buf.getvalue()
             if _stamp(path) != stamp:
                 raise HTTPException(409, 'Image changed while generating preview; retry')
             # Atomic publication, with bounded on-disk storage. Responses hold
             # their own bytes, so pruning cannot break an in-flight download.
-            cached = sorted(root.glob('*.png'), key=lambda p: p.stat().st_mtime_ns)
+            cached = sorted(
+                (p for p in root.iterdir() if p.suffix in ('.png', '.webp')),
+                key=lambda p: p.stat().st_mtime_ns,
+            )
             total = sum(p.stat().st_size for p in cached)
             for old in cached:
                 if total + len(data) <= _CACHE_LIMIT:
@@ -118,17 +142,21 @@ def image_response(path: Path, request: Request, preview_width: int | None = Non
         return FileResponse(path, headers={'Cache-Control': 'no-store'})
     try:
         stamp = _stamp(path)
-        digest = hashlib.sha256(f'{path.resolve()}:{stamp}:{preview_width}:png-v2'.encode()).hexdigest()
+        format_ = _preview_format(path, preview_width, stamp, request) if preview_width is not None else 'png'
+        version = _PREVIEW_VERSIONS[format_]
+        digest = hashlib.sha256(f'{path.resolve()}:{stamp}:{preview_width}:{version}'.encode()).hexdigest()
         etag = '"' + digest + '"'
         headers = {'Cache-Control': 'private, no-cache', 'ETag': etag,
-                   # Avoid recompressing PNG/GIF in the global gzip middleware.
+                   # Avoid recompressing images in the global gzip middleware.
                    'Content-Encoding': 'identity'}
+        if preview_width is not None:
+            headers['Vary'] = 'Accept'
         validators = request.headers.get('if-none-match', '').split(',')
         if any(v.strip().removeprefix('W/') in (etag, '*') for v in validators):
             return Response(status_code=304, headers=headers)
         if preview_width is None:
             return FileResponse(path, media_type=media_type, headers=headers)
-        data = _preview(path, preview_width, stamp)
-        return Response(data, media_type='image/png', headers=headers)
+        data = _preview(path, preview_width, stamp, format_)
+        return Response(data, media_type=f'image/{format_}', headers=headers)
     except (OSError, ValueError, UnidentifiedImageError, Image.DecompressionBombError) as exc:
         raise HTTPException(404, 'Image unavailable') from exc
