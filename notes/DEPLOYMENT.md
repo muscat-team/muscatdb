@@ -428,7 +428,17 @@ deployed, and step 8 has passed. Then one at a time:
 `muscat-db htpasswd set-email <user> <email>`, the grants (`access group …` or
 `access grant-target`), `access explain <user>` to confirm the user sees exactly
 what was granted, and only then the email on the Access policy. Remove it from the policy first
-when someone leaves. Review the policy against `users.email` every few months.
+when someone leaves. Review the policy against `users.email` every few months:
+`muscat-db htpasswd list-emails` shows each mapped user and email, and
+`--plain` prints just the emails, sorted, to compare with the policy's list. It reads
+the database only, so it needs no sudo.
+
+The two listings cover the two ways in:
+
+| Command | Who it lists | How they sign in | Needs |
+|---|---|---|---|
+| `htpasswd list` | password logins (all admins, some team members) | SSH tunnel (`ssh -L`), then the nginx password prompt | SSH access to the server; reading the file needs root |
+| `htpasswd list-emails` | Cloudflare Access users (collaborators) | Cloudflare Access email one-time PIN | Cloudflare only: no SSH account, no password |
 
 **Patching.** cloudflared runs with `--no-autoupdate`; it updates with
 `sudo apt-get update && sudo apt-get install --only-upgrade cloudflared`, then
