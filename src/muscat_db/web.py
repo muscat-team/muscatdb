@@ -782,6 +782,11 @@ def _lc_monitor_redirect() -> RedirectResponse:
     return RedirectResponse(url="/lc-monitor/quicklook/")
 
 
+@app.get("/lc-monitor/muscat2/lc_monitor", include_in_schema=False)
+def _muscat2_lc_monitor_redirect() -> RedirectResponse:
+    return RedirectResponse(url="/lc-monitor/muscat2/quicklook/")
+
+
 if not _mount_muscat2_quicklook(app, MUSCAT2_HTML_DIR):
     logger.info(
         "MUSCAT2_HTML_DIR %s not found; LC monitor link hidden until it appears", MUSCAT2_HTML_DIR,
