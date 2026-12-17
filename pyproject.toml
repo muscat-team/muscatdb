@@ -7,7 +7,9 @@ dependencies = [
     "typer>=0.15",
     "astropy>=7",
     "astroquery>=0.4.7",
-    "fastapi>=0.115",
+    # Floor: 0.123.2 up to 0.163.2 do quadratic work while extracting request
+    # parameters, which can block the event loop (GHSA-f56c-v883-vx8r).
+    "fastapi>=0.163.2",
     # Floor, not a direct import: starlette arrives via fastapi. 1.0.0 builds
     # request.url from the Host header (GHSA-86qp-5c8j-p5mr / CVE-2026-48710),
     # letting a malformed Host forge url.path. Fixed in 1.0.1.
