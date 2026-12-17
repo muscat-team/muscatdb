@@ -433,12 +433,13 @@ when someone leaves. Review the policy against `users.email` every few months:
 `--plain` prints just the emails, sorted, to compare with the policy's list. It reads
 the database only, so it needs no sudo.
 
-The two listings cover the two ways in:
+The two listings cover the two ways in. A user can appear in both: an email
+mapping does not remove a password login, so check both lists when revoking access.
 
 | Command | Who it lists | How they sign in | Needs |
 |---|---|---|---|
 | `htpasswd list` | password logins (all admins, some team members) | SSH tunnel (`ssh -L`), then the nginx password prompt | SSH access to the server; reading the file needs root |
-| `htpasswd list-emails` | Cloudflare Access users (collaborators) | Cloudflare Access email one-time PIN | Cloudflare only: no SSH account, no password |
+| `htpasswd list-emails` | users with a Cloudflare Access email (collaborators, and anyone else mapped with `set-email`) | Cloudflare Access email one-time PIN | the email on the Access policy; no SSH account needed |
 
 **Patching.** cloudflared runs with `--no-autoupdate`; it updates with
 `sudo apt-get update && sudo apt-get install --only-upgrade cloudflared`, then

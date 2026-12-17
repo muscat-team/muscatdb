@@ -1453,8 +1453,8 @@ def htpasswd_list():
     after opening an SSH tunnel to the server (`ssh -L`).
 
     Reads the nginx htpasswd file, which only root can read on the server.
-    Users who sign in through Cloudflare Access only are listed by
-    `htpasswd list-emails` instead.
+    Users with a Cloudflare Access email are listed by `htpasswd list-emails`;
+    a user can appear in both lists.
     """
     entries = _read_htpasswd()
     if not entries:
@@ -1473,17 +1473,18 @@ def htpasswd_list():
 def htpasswd_list_emails(
     plain: bool = typer.Option(False, "--plain", help="Print only the emails, one per line, sorted"),
 ):
-    """List users who sign in through Cloudflare Access only (#50): email
-    one-time PIN, no SSH or password.
+    """List users who can sign in through Cloudflare Access (#50) with an
+    email one-time PIN.
 
-    Reads `users.email` in the database, so it needs no sudo. Password logins
-    over an SSH tunnel and nginx are listed by `htpasswd list` instead. A user
-    gets in only if their email is also on the Access policy; use `--plain`
-    to compare against that allowlist.
+    Reads `users.email` in the database, read-only, so it needs no sudo and no
+    write access. Password logins over an SSH tunnel and nginx are listed by
+    `htpasswd list`; a user can appear in both lists, so removing an email
+    does not remove a password login. A user gets in only if their email is
+    also on the Access policy; use `--plain` to compare against that allowlist.
     """
     from muscat_db.database import db_path, get_conn
 
-    with get_conn(db_path()) as conn:
+    with get_conn(db_path(), readonly=True) as conn:
         rows = conn.execute(
             "SELECT username, email FROM users "
             "WHERE email IS NOT NULL AND email != '' ORDER BY lower(email)"
@@ -1495,7 +1496,10 @@ def htpasswd_list_emails(
     if not rows:
         console.print("[yellow]No users have a Cloudflare Access email[/]")
         return
-    console.print(f"Cloudflare Access only (email one-time PIN; no SSH or password): {len(rows)} users")
+    console.print(
+        f"Can sign in through Cloudflare Access (email one-time PIN): {len(rows)} users. "
+        "A user can also have a password login; see `htpasswd list`."
+    )
     table = Table(title="Cloudflare Access emails")
     table.add_column("Username", style="cyan")
     table.add_column("Email")

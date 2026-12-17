@@ -10,6 +10,7 @@ never treated as anonymous.
 from __future__ import annotations
 
 import asyncio
+import os
 import sqlite3
 
 import pytest
@@ -172,11 +173,45 @@ def test_the_two_listings_name_their_sign_in_route(db, tmp_path, monkeypatch):
     assert "SSH tunnel" in listed and "nginx" in listed
     assert "SSH tunnel" in flat("list", "--help")
 
-    # list-emails: Cloudflare Access only, no SSH or password.
+    # list-emails: Cloudflare Access email PIN. It does not check for a
+    # password, so it must not claim its users have none.
     emails = flat("list-emails")
-    assert "Cloudflare Access only" in emails
+    assert "Cloudflare Access (email one-time PIN)" in emails
+    assert "htpasswd list" in emails
     help_text = flat("list-emails", "--help")
-    assert "Cloudflare Access only" in help_text and "no SSH" in help_text
+    assert "Cloudflare Access" in help_text and "both lists" in help_text
+    for out in (emails, help_text, flat("list", "--help")):
+        assert "Cloudflare Access only" not in out and "no SSH" not in out
+
+
+def test_list_emails_lists_a_user_who_also_has_a_password(db, tmp_path, monkeypatch):
+    ht = tmp_path / "htpasswd"
+    ht.write_text("bob:$apr1$x$y\n")
+    monkeypatch.setenv("MUSCAT_HTPASSWD_FILE", str(ht))
+    CliRunner().invoke(cli_app, ["htpasswd", "set-email", "bob", "bob@obs.org"])
+    r = CliRunner().invoke(cli_app, ["htpasswd", "list-emails"])
+    assert r.exit_code == 0, r.output
+    assert "bob@obs.org" in r.output and "no SSH or password" not in r.output
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores file permissions")
+def test_list_emails_reads_a_database_it_cannot_write(db, tmp_path):
+    os.chmod(tmp_path, 0o555)  # no -wal/-shm can be created either
+    os.chmod(tmp_path / "muscat.db", 0o444)
+    try:
+        r = CliRunner().invoke(cli_app, ["htpasswd", "list-emails", "--plain"])
+    finally:
+        os.chmod(tmp_path, 0o755)
+    assert r.exit_code == 0, r.output
+    assert r.output.split() == ["Andrew.Example@Univ.EDU"]
+
+
+def test_list_emails_does_not_create_a_missing_database(tmp_path, monkeypatch):
+    missing = tmp_path / "nope.db"
+    monkeypatch.setenv("MUSCAT_DB_PATH", str(missing))
+    r = CliRunner().invoke(cli_app, ["htpasswd", "list-emails"])
+    assert r.exit_code != 0
+    assert not missing.exists()
 
 
 def test_list_emails_plain_prints_sorted_emails_one_per_line(db):
