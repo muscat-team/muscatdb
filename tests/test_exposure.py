@@ -102,11 +102,10 @@ def test_electron_gain_uses_ccd_gain_for_raw_instruments(instrument):
     assert exposure._electron_gain(instrument) == expected
 
 
-def test_calc_peak_does_not_double_count_gain_for_muscat3():
-    # BANZAI pixels are already electrons, so reported electrons must equal the
-    # native peak (previously multiplied by the 1.8 CCD gain).
+def test_calc_peak_reports_muscat3_adu_at_the_detector_gain():
+    # The model predicts electrons; ADU is the raw detector count, e- / 1.8.
     r = exposure.calc_peak("muscat3", "gp", 12.0, focus_mm=0, exptime=30.0)
-    assert r["peak_electrons"] == pytest.approx(r["peak_adu"])
+    assert r["peak_adu"] == pytest.approx(r["peak_electrons"] / 1.8, abs=1)
 
 
 # ── _extract_mags: prefer the most complete source over a nearer fragment ─────

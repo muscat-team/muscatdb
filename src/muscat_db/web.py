@@ -4677,13 +4677,18 @@ def exposure_calculate(payload: dict = Body(...)):
     sat_frac = payload.get("sat_frac")
     mode = payload.get("mode", "exptime")
     exptime = payload.get("exptime")
-    target_adu = payload.get("target_adu")
+    if "target_adu" in payload:
+        return JSONResponse({"ok": False, "error": "target_adu was replaced by target_peak with peak_unit"}, status_code=400)
+    target_peak = payload.get("target_peak")
+    peak_unit = payload.get("peak_unit") or "adu"
+    if peak_unit not in exp_calc.PEAK_UNITS:
+        return JSONResponse({"ok": False, "error": "peak_unit must be 'adu' or 'e'"}, status_code=400)
     _inst_modes = phot.MULTISITE_MODES.get(inst)
     confmode = payload.get("confmode", _inst_modes[0]) if _inst_modes else None
     if exptime is not None:
         exptime = float(exptime)
-    if target_adu is not None:
-        target_adu = float(target_adu)
+    if target_peak is not None:
+        target_peak = float(target_peak)
     if sat_frac is not None:
         sat_frac = float(sat_frac)
     else:
@@ -4730,7 +4735,8 @@ def exposure_calculate(payload: dict = Body(...)):
             sat_frac=sat_frac,
             mode=mode,
             exptime=exptime,
-            target_adu=target_adu,
+            target_peak=target_peak,
+            peak_unit=peak_unit,
             confmode=confmode,
             extra_sources=extra_sources,
             seeing=seeing,
