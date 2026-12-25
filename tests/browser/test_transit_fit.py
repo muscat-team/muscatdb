@@ -1223,3 +1223,24 @@ def test_mean_without_uncertainty_shows_the_width_that_will_be_used(page):
     reveal(page, 'input[name="fixed-params"][value="dur"]')
     page.locator('input[name="fixed-params"][value="dur"]').check()
     expect(note).to_be_hidden()
+
+
+def test_card_archive_query_rejects_a_sibling_before_changing_priors(page):
+    from urllib.parse import parse_qs, urlsplit
+
+    page.goto(URL)
+    _query_toi_catalog(page)
+    letter = page.locator('.planet-letter-input').first
+    period = page.locator('.planet-period').first
+    letter.fill("d")
+    original_period = period.input_value()
+    page.locator('.planet-query-target').first.fill("V1298Tau")
+    page.route("**/api/transit-fit/query-archive**", lambda route: route.fulfill(json={
+        "ok": True, "pl_name": "V1298 Tau b", "params": {"planets": "b", "period": 99},
+    }))
+    with page.expect_request("**/api/transit-fit/query-archive**") as request:
+        page.locator('.planet-query-btn').first.click()
+    expect(page.locator('#message-modal-text')).to_be_visible()
+    assert parse_qs(urlsplit(request.value.url).query)["planet"] == ["d"]
+    expect(letter).to_have_value("d")
+    expect(period).to_have_value(original_period)

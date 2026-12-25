@@ -10,6 +10,7 @@ never treated as anonymous.
 from __future__ import annotations
 
 import asyncio
+import os
 import sqlite3
 
 import pytest
@@ -145,6 +146,88 @@ def test_set_email_refuses_a_taken_or_malformed_email_and_clear_works(db):
     assert run("bad@name", "x@y.org").exit_code == 1
     assert run("andrew", "x@y.org", "--clear").exit_code == 0
     assert _emails(db)["andrew"] is None
+
+
+def test_list_emails_shows_only_users_with_a_mapped_email(db):
+    CliRunner().invoke(cli_app, ["htpasswd", "set-email", "bea", "bea@obs.org"])
+    r = CliRunner().invoke(cli_app, ["htpasswd", "list-emails"])
+    assert r.exit_code == 0, r.output
+    # Printed as stored; the fixture row bypasses set-email's lowercasing.
+    assert "Andrew.Example@Univ.EDU" in r.output and "bea@obs.org" in r.output
+    assert "jerome" not in r.output  # no email, so no Cloudflare sign-in
+    assert "2 users" in r.output
+
+
+def test_the_two_listings_name_their_sign_in_route(db, tmp_path, monkeypatch):
+    # htpasswd list: password logins through nginx, reached over an SSH tunnel.
+    ht = tmp_path / "htpasswd"
+    ht.write_text("jerome:$apr1$x$y\n")
+    monkeypatch.setenv("MUSCAT_HTPASSWD_FILE", str(ht))
+    runner = CliRunner()
+
+    def flat(*args):  # help text wraps inside Rich's box; drop the borders
+        out = runner.invoke(cli_app, ["htpasswd", *args]).output
+        return " ".join(out.replace("│", " ").split())
+
+    listed = flat("list")
+    assert "SSH tunnel" in listed and "nginx" in listed
+    assert "SSH tunnel" in flat("list", "--help")
+
+    # list-emails: Cloudflare Access email PIN. It does not check for a
+    # password, so it must not claim its users have none.
+    emails = flat("list-emails")
+    assert "Cloudflare Access (email one-time PIN)" in emails
+    assert "htpasswd list" in emails
+    help_text = flat("list-emails", "--help")
+    assert "Cloudflare Access" in help_text and "both lists" in help_text
+    for out in (emails, help_text, flat("list", "--help")):
+        assert "Cloudflare Access only" not in out and "no SSH" not in out
+
+
+def test_list_emails_lists_a_user_who_also_has_a_password(db, tmp_path, monkeypatch):
+    ht = tmp_path / "htpasswd"
+    ht.write_text("bob:$apr1$x$y\n")
+    monkeypatch.setenv("MUSCAT_HTPASSWD_FILE", str(ht))
+    CliRunner().invoke(cli_app, ["htpasswd", "set-email", "bob", "bob@obs.org"])
+    r = CliRunner().invoke(cli_app, ["htpasswd", "list-emails"])
+    assert r.exit_code == 0, r.output
+    assert "bob@obs.org" in r.output and "no SSH or password" not in r.output
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores file permissions")
+def test_list_emails_reads_a_database_it_cannot_write(db, tmp_path):
+    os.chmod(tmp_path, 0o555)  # no -wal/-shm can be created either
+    os.chmod(tmp_path / "muscat.db", 0o444)
+    try:
+        r = CliRunner().invoke(cli_app, ["htpasswd", "list-emails", "--plain"])
+    finally:
+        os.chmod(tmp_path, 0o755)
+    assert r.exit_code == 0, r.output
+    assert r.output.split() == ["Andrew.Example@Univ.EDU"]
+
+
+def test_list_emails_does_not_create_a_missing_database(tmp_path, monkeypatch):
+    missing = tmp_path / "nope.db"
+    monkeypatch.setenv("MUSCAT_DB_PATH", str(missing))
+    r = CliRunner().invoke(cli_app, ["htpasswd", "list-emails"])
+    assert r.exit_code != 0
+    assert not missing.exists()
+
+
+def test_list_emails_plain_prints_sorted_emails_one_per_line(db):
+    CliRunner().invoke(cli_app, ["htpasswd", "set-email", "bea", "bea@obs.org"])
+    r = CliRunner().invoke(cli_app, ["htpasswd", "list-emails", "--plain"])
+    assert r.exit_code == 0, r.output
+    # Sorted case-insensitively, printed as stored.
+    assert r.output.splitlines() == ["Andrew.Example@Univ.EDU", "bea@obs.org"]
+
+
+def test_list_emails_with_none_mapped(db):
+    CliRunner().invoke(cli_app, ["htpasswd", "set-email", "andrew", "--clear", "x@y.org"])
+    r = CliRunner().invoke(cli_app, ["htpasswd", "list-emails"])
+    assert r.exit_code == 0, r.output
+    assert "No users have a Cloudflare Access email" in r.output
+    assert CliRunner().invoke(cli_app, ["htpasswd", "list-emails", "--plain"]).output == ""
 
 
 def test_htpasswd_add_refuses_usernames_with_an_at_sign(db, tmp_path, monkeypatch):

@@ -101,8 +101,8 @@ ENV_VARS: tuple[EnvVar, ...] = (
     ),
     EnvVar(
         "MUSCAT_DB_BACKUP_DIR",
-        "$MUSCAT_TMPDIR",
-        "Where build-db writes its pre-rebuild muscat.db snapshot",
+        str(Path.home() / ".local/share/muscat-db/backups"),
+        "Directory for SQLite snapshots, PostgreSQL dumps and dedupe audit logs",
     ),
     EnvVar(
         "MUSCAT_DB_BACKUP_KEEP",

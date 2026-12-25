@@ -16,7 +16,7 @@
 
 ## Data
 * do not delete muscat.db and data/
-* always make a daily backup of muscat.db in $HOME/temp. Delete if the backup is stale.
+* always make a daily backup of muscat.db in $MUSCAT_DB_BACKUP_DIR (default ~/.local/share/muscat-db/backups). Use the nightly backup retention policy.
 * there are currently seven unique instruments: muscat, muscat2, muscat3, muscat4, sinistro, sbig, qhy600
 * each instrument has telescope and camera specifications defined in prose2/data/*.telescope files read by prose package
 * header keyword should precede over hardcoded parameters keeping in mind that the header keyword may change over time

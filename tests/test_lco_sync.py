@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import datetime
 import os
+import threading
 import time
 from pathlib import Path
 
@@ -338,16 +339,32 @@ def test_dry_run_touches_nothing(roots, fakes):
 def test_interrupt_cancels_queued_frames_instead_of_draining_them(roots, fakes, monkeypatch):
     data, _ = roots
     fakes["archive"] = _night("20261004", 20, "2026-10-05T08:00:00Z")
+    workers = 2
     started = []
+    lock = threading.Lock()
+    released = threading.Event()
 
     def interrupted(planned):
-        started.append(planned.filename)
-        raise KeyboardInterrupt
+        with lock:
+            started.append(planned.filename)
+            first = len(started) == 1
+        if first:
+            raise KeyboardInterrupt
+        # Every other fetch stays in flight until the sync has returned. Were
+        # the queue drained rather than cancelled, these would pile up and the
+        # sync would only return after the timeout, with all 20 started.
+        released.wait(timeout=5)
+        return ""
 
     monkeypatch.setattr(lco_sync, "_fetch_one", interrupted)
-    with pytest.raises(KeyboardInterrupt):
-        _sync(data, workers=2)
-    assert len(started) < 20
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            _sync(data, workers=workers)
+        # The interrupted frame plus at most one more per worker are started;
+        # the rest of the queue is cancelled.
+        assert len(started) <= workers + 1
+    finally:
+        released.set()
 
 
 def test_sync_lock_refuses_overlapping_run(tmp_path):

@@ -12,6 +12,13 @@
 #      *.cloudflareaccess.com login. Report a failed request separately from an unexpected
 #      HTTP response so operators can diagnose intermittent connectivity.
 #
+# A failed public request (no HTTP response at all) alerts only once it has
+# failed on PUBLIC_FAILURE_ALERT_AFTER consecutive runs. From ut2 the hostname
+# fails to resolve, or port 443 refuses, for 5-10 minutes several times a day
+# while cloudflared stays ready, so a single failure says more about ut2's own
+# network than about collaborators being locked out (#509). Every other problem
+# alerts on its first run.
+#
 # Alerts Slack (deploy/notify-slack.sh) only when the state changes -- a new
 # problem, a different problem, or recovery -- never on every run. The state
 # advances only once the alert was delivered, so a lost alert is sent again on
@@ -26,7 +33,10 @@ ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 METRICS_URL="${TUNNEL_METRICS_URL:-http://127.0.0.1:20241/ready}"
 PUBLIC_URL="${TUNNEL_PUBLIC_URL:-}"
 STATE_FILE="${TUNNEL_CHECK_STATE:-$ROOT/logs/tunnel-check.state}"
+STREAK_FILE="${STATE_FILE}.public-failures"
+PUBLIC_FAILURE_ALERT_AFTER=3
 mkdir -p "$(dirname "$STATE_FILE")"
+previous="$(cat "$STATE_FILE" 2>/dev/null || echo ok)"
 
 alert() {
   NOTIFY_SLACK_STRICT=1 bash "$ROOT/deploy/notify-slack.sh" "$1"
@@ -36,6 +46,7 @@ alert() {
 # message, so repeated failures of the same kind do not re-alert.
 keys=()
 details=()
+request_failed=""
 
 code="$(curl -s -o /dev/null -w '%{http_code}' -m 5 "$METRICS_URL")"
 if [ "$code" != "200" ]; then
@@ -67,25 +78,48 @@ if [ -n "$PUBLIC_URL" ]; then
     transfer_details="${probe#*$'\n'}"
     # curl can leave redirect_url empty when the body transfer fails.
     location="${location:-${transfer_details%%$'\n'*}}"
+    curl_error="curl ${curl_status}: ${transfer_details#*$'\n'}"
     if [[ "$pcode" =~ ^[1-5][0-9][0-9]$ ]]; then
       keys+=("public-incomplete-response")
-      failure="incomplete response from ${PUBLIC_URL}, got HTTP ${pcode}${location:+ -> ${location}}"
+      details+=("incomplete response from ${PUBLIC_URL}, got HTTP ${pcode}${location:+ -> ${location}} (${curl_error})")
     else
-      keys+=("public-request-failed")
-      failure="public request failed for ${PUBLIC_URL}"
+      request_failed="public request failed for ${PUBLIC_URL} (${curl_error})"
     fi
-    details+=("${failure} (curl ${curl_status}: ${transfer_details#*$'\n'})")
   fi
 fi
+
+streak=0
+pending=""
+if [ -n "$request_failed" ]; then
+  streak="$(cat "$STREAK_FILE" 2>/dev/null || echo 0)"
+  [[ "$streak" =~ ^[0-9]+$ ]] || streak=0
+  streak=$((streak + 1))
+  case ",${previous}," in
+    *,public-request-failed,*) already_alerted=1 ;;
+    *) already_alerted=0 ;;
+  esac
+  if [ "$streak" -ge "$PUBLIC_FAILURE_ALERT_AFTER" ] || [ "$already_alerted" -eq 1 ]; then
+    keys+=("public-request-failed")
+    details+=("$request_failed")
+  else
+    pending="public request failed (${streak}/${PUBLIC_FAILURE_ALERT_AFTER} before alerting): ${request_failed}"
+  fi
+fi
+printf '%s\n' "$streak" > "$STREAK_FILE"
 
 current="ok"
 if [ "${#keys[@]}" -gt 0 ]; then
   current="$(IFS=,; echo "${keys[*]}")"
 fi
-previous="$(cat "$STATE_FILE" 2>/dev/null || echo ok)"
 message="$(IFS=';'; echo "${details[*]:-}")"
 
-echo "$(date -u '+%Y-%m-%d %H:%M:%S UTC') ${current}${message:+: ${message}}"
+echo "$(date -u '+%Y-%m-%d %H:%M:%S UTC') ${current}${message:+: ${message}}${pending:+; ${pending}}"
+
+# A public failure still below the threshold is not a recovery: keep the
+# previous state, so "recovered" is sent only once the public path works too.
+if [ "$current" = "ok" ] && [ -n "$pending" ]; then
+  current="$previous"
+fi
 
 if [ "$current" != "$previous" ]; then
   if [ "$current" = "ok" ]; then
@@ -100,4 +134,4 @@ if [ "$current" != "$previous" ]; then
   printf '%s\n' "$current" > "$STATE_FILE"
 fi
 
-[ "$current" = "ok" ]
+[ "$current" = "ok" ] && [ -z "$pending" ]

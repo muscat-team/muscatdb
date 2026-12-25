@@ -322,6 +322,23 @@ def test_page_for_hidden_target_shows_no_runs(client, page):
     assert RUN in admin
 
 
+def test_photometry_request_link_respects_hidden_night(client, env):
+    params = {"inst": INST, "date": "260102", "target": "HIDDENTGT"}
+    with sqlite3.connect(env) as conn:
+        conn.execute(
+            "UPDATE frames SET request_id = 4464978 WHERE instrument = ? AND obsdate = ? AND object = ?",
+            (INST, "260102", "HIDDENTGT"),
+        )
+
+    visible = _get(client, "/photometry", user="root", **params)
+    assert visible.status_code == 200
+    assert 'href="https://observe.lco.global/requests/4464978"' in visible.text
+
+    hidden = _get(client, "/photometry", user="alice", **params)
+    assert hidden.status_code == 200
+    assert "observe.lco.global/requests/" not in hidden.text
+
+
 def test_transit_fit_previous_fit_list_skips_hidden_nights(client):
     # OPENTGT's own page lists previous fits across nights; HIDDENTGT's
     # restricted-night fits must not appear on a page for it either.

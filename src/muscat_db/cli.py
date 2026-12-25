@@ -25,6 +25,7 @@ from rich.progress import (
 from rich.table import Table
 
 from muscat_db import __version__
+from muscat_db.db_backup import backup_dir
 from muscat_db.instruments import INSTRUMENTS, OBSLOG_BASE
 from muscat_db.obsdate_normalize import (
     LCO_INSTRUMENTS,
@@ -906,7 +907,7 @@ def normalize_obsdates(
         # Deleting science data is irreversible, so log exactly what went and
         # why anything was spared. Runs before the moves: clearing a duplicate
         # resolves the conflict that blocked its frame.
-        audit = Path.home() / "temp" / f"dedupe-{datetime.now():%Y%m%d-%H%M%S}.log"
+        audit = backup_dir() / f"dedupe-{datetime.now():%Y%m%d-%H%M%S}.log"
         audit.parent.mkdir(parents=True, exist_ok=True)
         with audit.open("w") as fh:
             for plan in plans:
@@ -1448,16 +1449,62 @@ def htpasswd_promote(
 
 @htpasswd_app.command("list")
 def htpasswd_list():
-    """List all users in the nginx htpasswd file."""
+    """List password logins: users who sign in through nginx with a password,
+    after opening an SSH tunnel to the server (`ssh -L`).
+
+    Reads the nginx htpasswd file, which only root can read on the server.
+    Users with a Cloudflare Access email are listed by `htpasswd list-emails`;
+    a user can appear in both lists.
+    """
     entries = _read_htpasswd()
     if not entries:
         console.print("[yellow]No users configured[/]")
         return
     ht_path = _htpasswd_path()
-    table = Table(title=f"Users in {ht_path}")
+    console.print(f"Password sign-in through nginx, over an SSH tunnel (ssh -L). File: {ht_path}")
+    table = Table(title="Password logins")
     table.add_column("Username", style="cyan")
     for user in sorted(entries):
         table.add_row(user)
+    console.print(table)
+
+
+@htpasswd_app.command("list-emails")
+def htpasswd_list_emails(
+    plain: bool = typer.Option(False, "--plain", help="Print only the emails, one per line, sorted"),
+):
+    """List users who can sign in through Cloudflare Access (#50) with an
+    email one-time PIN.
+
+    Reads `users.email` in the database, read-only, so it needs no sudo and no
+    write access. Password logins over an SSH tunnel and nginx are listed by
+    `htpasswd list`; a user can appear in both lists, so removing an email
+    does not remove a password login. A user gets in only if their email is
+    also on the Access policy; use `--plain` to compare against that allowlist.
+    """
+    from muscat_db.database import db_path, get_conn
+
+    with get_conn(db_path(), readonly=True) as conn:
+        rows = conn.execute(
+            "SELECT username, email FROM users "
+            "WHERE email IS NOT NULL AND email != '' ORDER BY lower(email)"
+        ).fetchall()
+    if plain:
+        for _username, email in rows:
+            print(email)
+        return
+    if not rows:
+        console.print("[yellow]No users have a Cloudflare Access email[/]")
+        return
+    console.print(
+        f"Can sign in through Cloudflare Access (email one-time PIN): {len(rows)} users. "
+        "A user can also have a password login; see `htpasswd list`."
+    )
+    table = Table(title="Cloudflare Access emails")
+    table.add_column("Username", style="cyan")
+    table.add_column("Email")
+    for username, email in rows:
+        table.add_row(username, email)
     console.print(table)
 
 

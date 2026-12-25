@@ -322,7 +322,7 @@ baseline.
 
 `build-db` snapshots the existing database before rebuilding it (SQLite backup
 API, safe while the server is running) to `$MUSCAT_DB_BACKUP_DIR` (default
-`$MUSCAT_TMPDIR`, i.e. `~/temp`) as `muscat.db.nightly-<stamp>.sqlite`, keeping
+`~/.local/share/muscat-db/backups`) as `muscat.db.nightly-<stamp>.sqlite`, keeping
 the newest `$MUSCAT_DB_BACKUP_KEEP` (default 2). It aborts, leaving the live
 file untouched, if either that snapshot or the freshly built database fails
 `PRAGMA integrity_check`; a failed snapshot is kept with an `.INTEGRITY-FAILED`
@@ -333,7 +333,9 @@ pruned, and a leaked copy with fewer rows in an app-owned table than that clean
 one is refused as damage. The integrity checks
 add roughly 3-4 minutes to the nightly run on an idle disk; see
 [Database integrity failure](notes/DEPLOYMENT.md#database-integrity-failure) when
-it refuses or runs for hours.
+it refuses or runs for hours. PostgreSQL dumps and dedupe audit logs share this
+directory. See [Control-plane backup](notes/DEPLOYMENT.md#control-plane-backup)
+for migration and restore instructions.
 
 The rebuild ingests and validates a separate catalog, then publishes `frames`,
 `summaries`, `targets`, and `db_meta` in one SQLite transaction. Application
@@ -604,7 +606,7 @@ What can erase a consolidation:
 | `build-db` | drops and rebuilds from CSVs | consolidate in the FITS tree, never in `muscat.db` |
 | stale obslog CSV | usually survives a rescan (removed only by #108's same-call multi-CCD proof, or a single-CCD instrument's 72h grace window, #115); still ingested until then | delete it, or rename its dir to a non-YYMMDD name |
 | `scan-missing` / `scan-all` | regenerates any raw dir whose name is not an existing obslog dir | keep raw and obslog dir names consistent; remove emptied raw dirs |
-| `scan-yesterday` (cron) | scans yesterday only | historical consolidation is never revisited — this is why a one-off move survives |
+| `scan-yesterday` (cron) | scans yesterday and checks nights 2–7 days ago for new or changed raw directories (ctime) | consolidate in the raw FITS tree so a rescan preserves the move. Older nights are outside the nightly window. |
 | LCO re-download | `frame_destination()` uses `DATE_OBS` | fix it, or every consolidation is temporary |
 
 Escape hatch: `_discover_csv_jobs` skips directories failing `_is_obsdate()`, so

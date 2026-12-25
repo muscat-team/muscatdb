@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import json
 import re
 import shutil
 
@@ -67,6 +68,35 @@ def test_dataset_links_open_photometry_and_fit(page):
     row.locator('a[title="transit fit"]').click()
     page.wait_for_url("**/transit-fit?**")
     assert "inst=muscat3" in page.url and "date=261001" in page.url
+
+
+@pytest.mark.parametrize("usable", [4, 3, 0])
+def test_open_band_summary_from_observation(page, live_server, usable):
+    run = live_server.root / "prose" / "muscat3" / "261001" / "_runs" / "TOI-1000" / "summary"
+    run.mkdir()
+    bands = {
+        name: {"outcome": "usable", "target_index": 0, "identification_method": "wcs_match",
+               "comparison_stars": [1, 3], "aperture_radius_px": 4.75}
+        if i < usable else {"outcome": "failed", "failure_reason": "target not located"}
+        for i, name in enumerate(("gp", "rp", "ip", "zs"))
+    }
+    try:
+        (run / "band_outcomes.json").write_text(json.dumps(
+            {"version": 1, "target": "TOI-1000", "bands": bands}
+        ))
+        page.goto(URL)
+        label = f"{usable}/4 usable bands"
+        page.get_by_role("link", name=label).click()
+        page.wait_for_url("**/photometry?**run=summary")
+        expect(page.get_by_role("heading", name=label)).to_be_visible()
+        summary = page.locator("#output-area section").filter(has_text=label)
+        expect(summary.locator("tbody tr")).to_have_count(4)
+        if usable:
+            expect(summary.locator("tr").filter(has_text="gp")).to_contain_text("wcs match")
+        if usable < 4:
+            expect(summary.locator("tr").filter(has_text="zs")).to_contain_text("target not located")
+    finally:
+        shutil.rmtree(run)
 
 
 def test_note_add_edit_delete(page, live_server):
@@ -410,3 +440,20 @@ def test_night_needs_full_photometry_from_each_observed_telescope(page, live_ser
     second.unlink()
     page.reload()
     expect(phot).to_contain_text('N')
+
+
+def test_lamost_rows_link_to_their_own_survey_and_release(page):
+    columns = ["sep_arcsec", "survey", "release", "obsid"]
+    rows = [dict(zip(columns, values)) for values in (
+        ("0.5", "MRS", "DR11", "901"), ("0.5", "LRS", "DR11", "100"), ("0.5", "LRS", "DR8", "101"))]
+    page.route("**/api/targets/lamost-archive?**", lambda route: route.fulfill(json={
+        "ok": True, "total": 3, "radius_arcsec": 5.0, "warning": "DR8 note", "columns": columns, "rows": rows}))
+    text = _open_section(page, "lamost-archive-details")
+    assert "Matched within 5 arcsec. DR8 note" in text
+    links = page.locator("#lamost-archive-table tbody a")
+    base = "https://www.lamost.org"
+    assert [links.nth(i).get_attribute("href") for i in range(links.count())] == [
+        f"{base}/dr11/v2.0/medspectrum/fits/901?token=",
+        f"{base}/dr11/v2.0/spectrum/fits/100?token=",
+        f"{base}/dr8/v2.0/spectrum/fits/101?token=",
+    ]

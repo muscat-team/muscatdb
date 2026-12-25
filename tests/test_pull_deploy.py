@@ -18,6 +18,7 @@ import socket
 import stat
 import subprocess
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -53,13 +54,13 @@ def _free_port() -> int:
 
 
 @contextlib.contextmanager
-def _healthy_server():
+def _healthy_server(status=200):
     """A minimal HTTP server standing in for uvicorn's real /healthz -- bound
     for the duration of the `with` block so the script's health-check curl
     gets a real 200 back."""
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
-            self.send_response(200)
+            self.send_response(status)
             self.end_headers()
 
         def log_message(self, *_a):
@@ -109,12 +110,12 @@ def deploy_env(tmp_path):
     uv_marker = tmp_path / "uv-calls.log"
     tmux_marker = tmp_path / "tmux-calls.log"
     _write_stub(bin_dir / "uv", uv_marker)
-    # respawn-pane always fails (no session exists yet in this test
-    # environment, same as the real first deploy to a fresh checkout),
-    # forcing every call through the new-session fallback, which succeeds.
+    # No session exists yet in this test environment, same as the real first
+    # deploy to a fresh checkout: every call that needs one fails, so the
+    # relaunch goes through new-session, which succeeds.
     _write_stub(
         bin_dir / "tmux", tmux_marker,
-        body='if [ "$1" = "respawn-pane" ]; then exit 1; fi\n',
+        body='case "$1" in respawn-pane|has-session|list-windows) exit 1;; esac\n',
     )
 
     return {
@@ -155,7 +156,8 @@ def _run(env, branch="main", session="test-session", port="9999", env_extra=None
 
 
 def test_noop_when_local_matches_remote(deploy_env):
-    result = _run(deploy_env)
+    with _healthy_server() as port:
+        result = _run(deploy_env, port=str(port))
 
     assert result.returncode == 0
     assert not deploy_env["uv_marker"].exists()
@@ -323,6 +325,7 @@ def test_relaunch_prefers_respawn_pane_over_new_session_when_session_exists(depl
     stub.write_text(
         "#!/usr/bin/env bash\n"
         f'echo "$@" >> "{tmux_marker}"\n'
+        'if [ "$1" = "list-windows" ]; then echo "@1 web"; exit 0; fi\n'
         'if [ "$1" = "respawn-pane" ]; then exit 0; fi\n'
         'if [ "$1" = "new-session" ]; then\n'
         '  echo "new-session must not run when respawn-pane already succeeded" >&2\n'
@@ -384,12 +387,14 @@ def test_failed_health_check_does_not_advance_marker_so_next_poll_retries(deploy
     _git("commit", "-m", "v2", cwd=deploy_env["seed"])
     _git("push", "origin", "main", cwd=deploy_env["seed"])
 
-    # Run 1: relaunch "succeeds" at the tmux level, but nothing answers the
-    # health check.
-    result1 = _run(deploy_env, session="test-session", port=str(_free_port()))
+    # Run 1: the existing listener accepts connections but fails /healthz.
+    marker_file.parent.mkdir(exist_ok=True)
+    marker_file.write_text(old_head + "\n")
+    with _healthy_server(status=503) as port:
+        result1 = _run(deploy_env, session="test-session", port=str(port))
     assert result1.returncode != 0
 
-    assert marker_file.exists(), "bootstrap must still record the pre-deploy HEAD"
+    assert marker_file.exists()
     assert marker_file.read_text().strip() == old_head, (
         "a failed health check must not advance the marker past the last "
         "verified-good deploy"
@@ -430,3 +435,272 @@ def test_launch_sources_optional_web_env_file_at_launch_time(deploy_env, tmp_pat
     launch = deploy_env["tmux_marker"].read_text()
     # Guarded: a missing file is skipped rather than aborting the launch.
     assert f"[ ! -f '{web_env}' ] || . '{web_env}'" in launch
+
+
+@pytest.fixture
+def recovery_env(deploy_env, tmp_path):
+    """A verified checkout with no listener and an unreachable origin, driven
+    through a private real tmux server so pane and window state is genuine."""
+    import shutil
+    import sys
+    import uuid
+
+    tmux = shutil.which("tmux")
+    if not tmux:
+        pytest.skip("tmux is required for the recovery integration test")
+    checkout = deploy_env["checkout"]
+    (checkout / "logs").mkdir(exist_ok=True)
+    marker = checkout / "logs/pull-deploy-last-good-sha"
+    marker.write_text(_head_sha(checkout) + "\n")
+    _git("remote", "set-url", "origin", str(tmp_path / "unavailable"), cwd=checkout)
+    socket_name = "recover-" + uuid.uuid4().hex
+    _write_stub(deploy_env["bin_dir"] / "tmux", deploy_env["tmux_marker"],
+                f'exec "{tmux}" -L "{socket_name}" -f /dev/null "$@"\n')
+    (checkout / ".web-env").write_text("export INSTANCE=staging\n")
+    bindir = checkout / ".venv/bin"
+    bindir.mkdir(parents=True)
+    python = bindir / "python"
+    python.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+    python.chmod(0o755)
+    (checkout / ".env").write_text("MUSCAT_DB_PATH=staging.db\n")
+
+    def real_tmux(*args):
+        return subprocess.run([tmux, "-L", socket_name, "-f", "/dev/null", *args],
+                              capture_output=True, text=True)
+
+    yield {**deploy_env, "port": str(_free_port()), "bindir": bindir, "tmux": real_tmux}
+    real_tmux("kill-server")
+
+
+def _install_fake_server(recovery_env):
+    (recovery_env["checkout"] / "staging.db").write_bytes(b"mounted")
+    server = recovery_env["bindir"] / "muscat-db"
+    server.write_text(
+        "#!/usr/bin/env python3\n"
+        "import http.server, os, sys\n"
+        "assert os.environ['INSTANCE'] == 'staging'\n"
+        "assert sys.argv[1:4] == ['serve', '--nginx', '--port']\n"
+        "class Handler(http.server.BaseHTTPRequestHandler):\n"
+        " def do_GET(self):\n"
+        "  self.send_response(200 if self.path == '/healthz' else 404)\n"
+        "  self.end_headers()\n"
+        "  self.wfile.write(str(os.getpid()).encode())\n"
+        "http.server.HTTPServer(('127.0.0.1', int(sys.argv[4])), Handler).serve_forever()\n"
+    )
+    server.chmod(0o755)
+
+
+def test_recovers_verified_checkout_offline(recovery_env):
+    deploy_env, port = recovery_env, recovery_env["port"]
+    # On the first boot poll the required database mount is still absent.
+    missing = _run(deploy_env, port=port)
+    assert missing.returncode != 0
+    assert "Recovery database is missing" in missing.stderr
+    assert not deploy_env["tmux_marker"].exists()
+    _install_fake_server(recovery_env)
+    result = _run(deploy_env, port=port)
+    assert result.returncode == 0, result.stderr
+    calls = deploy_env["tmux_marker"].read_text()
+    assert "new-session" in calls
+    assert not deploy_env["uv_marker"].exists()
+    # A healthy listener survives the next poll even if origin is offline.
+    assert _run(deploy_env, port=port).returncode != 0
+    assert deploy_env["tmux_marker"].read_text() == calls
+
+
+def test_recovery_keeps_live_panes_in_an_existing_session(recovery_env):
+    """After the app's pane exits, the session can survive with someone's shell
+    in another pane. Recovery must start the app beside it, not kill it."""
+    _install_fake_server(recovery_env)
+    recovery_env["tmux"]("new-session", "-d", "-s", "test-session", "sleep 300")
+    result = _run(recovery_env, port=recovery_env["port"])
+    assert result.returncode == 0, result.stderr
+    panes = recovery_env["tmux"]("list-panes", "-s", "-t", "test-session",
+                                 "-F", "#{pane_current_command}").stdout.split()
+    assert "sleep" in panes
+    assert len(panes) == 2
+
+
+def _answering_pid(port):
+    import urllib.request
+
+    with urllib.request.urlopen(f"http://127.0.0.1:{port}/healthz", timeout=2) as response:
+        return response.read().decode()
+
+
+def _publish_release(recovery_env):
+    """Bring origin back with a new commit, and let `uv run` start the app."""
+    _git("remote", "set-url", "origin", str(recovery_env["origin"]), cwd=recovery_env["checkout"])
+    _git("commit", "--allow-empty", "-m", "v2", cwd=recovery_env["seed"])
+    _git("push", "origin", "main", cwd=recovery_env["seed"])
+    _write_stub(recovery_env["bin_dir"] / "uv", recovery_env["uv_marker"],
+                f'if [ "$1" = run ]; then shift; exec "{recovery_env["bindir"]}/$@"; fi\n')
+    return _head_sha(recovery_env["seed"])
+
+
+def test_deploy_after_recovery_replaces_the_app_and_keeps_other_panes(recovery_env):
+    """Recovery starts the app in a window beside someone's pane. The next
+    deploy must replace that app, not the other pane: otherwise the old app
+    keeps the port, the new one cannot bind, and the old process passes the
+    health check for the new commit."""
+    _install_fake_server(recovery_env)
+    port = recovery_env["port"]
+    recovery_env["tmux"]("new-session", "-d", "-s", "test-session", "sleep 300")
+    assert _run(recovery_env, port=port).returncode == 0
+    recovered = _answering_pid(port)
+
+    release = _publish_release(recovery_env)
+    result = _run(recovery_env, port=port)
+    assert result.returncode == 0, result.stderr
+    assert _answering_pid(port) != recovered
+    panes = recovery_env["tmux"]("list-panes", "-s", "-t", "test-session",
+                                 "-F", "#{pane_current_command}").stdout.split()
+    assert "sleep" in panes
+    marker = recovery_env["checkout"] / "logs/pull-deploy-last-good-sha"
+    assert marker.read_text().strip() == release
+
+
+def _start_unnamed_app_beside(recovery_env, other_window):
+    """A session from before the app had a named window: the app in window 0
+    (named `uv`, as on the host), and another window (a dev server, a shell) left current."""
+    port = recovery_env["port"]
+    tmux = recovery_env["tmux"]
+    tmux("new-session", "-d", "-s", "test-session", "-n", "uv",
+         f"cd '{recovery_env['checkout']}' && INSTANCE=staging "
+         f"'{recovery_env['bindir']}/muscat-db' serve --nginx --port {port}")
+    tmux("new-window", "-t", "test-session:", "-n", other_window, "sleep 300")
+    for _ in range(50):
+        try:
+            return _answering_pid(port)
+        except OSError:
+            time.sleep(0.1)
+    pytest.fail("the pre-existing app never answered")
+
+
+def _assert_refused_without_touching_windows(recovery_env, result, old, windows):
+    assert result.returncode != 0
+    assert "tmux rename-window" in result.stderr
+    assert _answering_pid(recovery_env["port"]) == old
+    names = recovery_env["tmux"]("list-windows", "-t", "test-session",
+                                 "-F", "#{window_name}").stdout.splitlines()
+    assert names == windows
+    marker = recovery_env["checkout"] / "logs/pull-deploy-last-good-sha"
+    assert marker.read_text().strip() != _head_sha(recovery_env["seed"])
+
+
+def test_deploy_refuses_a_session_without_a_web_window(recovery_env):
+    """Without a `web` window the deploy cannot know which window holds the
+    app. Replacing the current one killed a dev server left current, the new
+    app could not bind, and the old app passed the health check for the new
+    commit. Refuse and name the fix instead."""
+    _install_fake_server(recovery_env)
+    old = _start_unnamed_app_beside(recovery_env, "web8888")
+    _publish_release(recovery_env)
+    result = _run(recovery_env, port=recovery_env["port"])
+    _assert_refused_without_touching_windows(recovery_env, result, old,
+                                             ["uv", "web8888"])
+
+
+def test_app_window_name_must_match_exactly(recovery_env):
+    """A window named `web dev` is not the app's window."""
+    _install_fake_server(recovery_env)
+    old = _start_unnamed_app_beside(recovery_env, "web dev")
+    _publish_release(recovery_env)
+    result = _run(recovery_env, port=recovery_env["port"])
+    _assert_refused_without_touching_windows(recovery_env, result, old,
+                                             ["uv", "web dev"])
+
+
+def test_recovery_does_not_leak_guard_variables_into_tmux(recovery_env):
+    """A tmux server started by the poll must not carry the lock and re-exec
+    guards, or a manual run from inside it would skip the lock and the gate."""
+    _install_fake_server(recovery_env)
+    assert _run(recovery_env, port=recovery_env["port"]).returncode == 0
+    env = recovery_env["tmux"]("show-environment", "-g").stdout
+    assert "PULL_DEPLOY_LOCKED=" not in env
+    assert "PULL_DEPLOY_REEXECED=" not in env
+
+
+def test_stalled_remote_fails_instead_of_holding_the_lock(deploy_env):
+    """A hung git network call would hold the lock indefinitely, and every
+    later poll, including local recovery, would exit 0 without a word."""
+    real_git = subprocess.run(["bash", "-c", "command -v git"], capture_output=True,
+                              text=True, check=True).stdout.strip()
+    stub = deploy_env["bin_dir"] / "git"
+    stub.write_text(
+        '#!/usr/bin/env bash\n'
+        'case "$1" in ls-remote|fetch) exec sleep 60;; esac\n'
+        f'exec "{real_git}" "$@"\n'
+    )
+    stub.chmod(0o755)
+    _git("commit", "--allow-empty", "-m", "v2", cwd=deploy_env["seed"])
+    _git("push", "origin", "main", cwd=deploy_env["seed"])
+    with _healthy_server() as port:
+        result = _run(deploy_env, port=str(port),
+                      env_extra={"PULL_DEPLOY_GIT_TIMEOUT_S": "1"})
+    assert result.returncode != 0
+    assert "FAILED" in result.stderr
+
+
+def test_stalled_uv_sync_fails_instead_of_holding_the_lock(deploy_env):
+    """A hung `uv sync` would hold the lock as a hung git call would, and every
+    later poll, including local recovery, would exit 0 without a word."""
+    _write_stub(deploy_env["bin_dir"] / "uv", deploy_env["uv_marker"],
+                body='if [ "$1" = sync ]; then exec sleep 60; fi\n')
+    _git("commit", "--allow-empty", "-m", "v2", cwd=deploy_env["seed"])
+    _git("push", "origin", "main", cwd=deploy_env["seed"])
+    with _healthy_server() as port:
+        result = _run(deploy_env, port=str(port),
+                      env_extra={"PULL_DEPLOY_UV_TIMEOUT_S": "1"})
+    assert result.returncode != 0
+    assert "FAILED" in result.stderr
+    marker = deploy_env["checkout"] / "logs/pull-deploy-last-good-sha"
+    assert marker.read_text().strip() != _head_sha(deploy_env["seed"])
+
+
+def test_busy_listener_survives_poll(deploy_env):
+    checkout = deploy_env["checkout"]
+    (checkout / "logs").mkdir()
+    (checkout / "logs/pull-deploy-last-good-sha").write_text(_head_sha(checkout))
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()  # TCP works, but no HTTP request is ever answered.
+        result = _run(deploy_env, port=str(listener.getsockname()[1]))
+    assert result.returncode == 0, result.stderr
+    assert not deploy_env["tmux_marker"].exists()
+
+
+def test_overlapping_poll_skips_checkout(deploy_env):
+    import fcntl
+
+    logs = deploy_env["checkout"] / "logs"
+    logs.mkdir()
+    (logs / "pull-deploy-last-good-sha").write_text(_head_sha(deploy_env["checkout"]))
+    with (logs / "pull-deploy.lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        assert _run(deploy_env, port=str(_free_port())).returncode == 0
+    assert not deploy_env["tmux_marker"].exists()
+
+
+def test_failed_recovery_alerts_once_and_clears_when_healthy(deploy_env, tmp_path):
+    logs = deploy_env["checkout"] / "logs"
+    logs.mkdir()
+    (logs / "pull-deploy-last-good-sha").write_text(_head_sha(deploy_env["checkout"]))
+    hook = tmp_path / "webhook"
+    hook.write_text("https://example.invalid/hook")
+    calls = tmp_path / "posts"
+    stub = deploy_env["bin_dir"] / "curl"
+    stub.write_text(
+        '#!/bin/sh\ncase "$*" in *example.invalid*) echo "$*" >> '
+        f'"{calls}"; exit 0;; esac\nexec /usr/bin/curl "$@"\n'
+    )
+    stub.chmod(0o755)
+    env = {"SLACK_WEBHOOK_FILE": str(hook)}
+    port = str(_free_port())
+    for _ in range(2):
+        assert _run(deploy_env, port=port, env_extra=env).returncode != 0
+    assert len(calls.read_text().splitlines()) == 1
+    with _healthy_server() as healthy_port:
+        for _ in range(2):
+            assert _run(deploy_env, port=str(healthy_port), env_extra=env).returncode == 0
+    assert len(calls.read_text().splitlines()) == 2
