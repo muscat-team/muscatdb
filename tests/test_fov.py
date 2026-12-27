@@ -530,6 +530,30 @@ def test_query_gaia_field_falls_back_to_vizier_when_esa_fails(monkeypatch):
     assert result.error is None
 
 
+def test_query_gaia_field_asks_harvard_when_vizier_at_cds_fails(monkeypatch):
+    def stars(n, error=None):
+        return fov.StarField(*[np.ones(n)] * 4, source="mock", error=error)
+
+    asked = []
+
+    class _Vizier:
+        def __init__(self, *, vizier_server, **kwargs):
+            asked.append(vizier_server)
+            raise RuntimeError("404 Not Found")
+
+    monkeypatch.setattr(fov, "_query_gaia_esa", lambda *a, **k: stars(0, "ESA down"))
+    monkeypatch.setattr("astroquery.vizier.Vizier", _Vizier)
+    assert "404 Not Found" in fov.query_gaia_field(10.0, -20.0, radius_arcsec=60.0).error
+    assert asked == ["vizier.cds.unistra.fr", "vizier.cfa.harvard.edu"]
+
+    monkeypatch.setattr(
+        fov, "_query_gaia_vizier",
+        lambda *a, server, **k: stars(3) if "harvard" in server else stars(0, "404 Not Found"),
+    )
+    result = fov.query_gaia_field(10.0, -20.0, radius_arcsec=60.0)
+    assert (len(result), result.error) == (3, None)
+
+
 def test_query_gaia_field_reports_combined_error_when_both_sources_fail(monkeypatch):
     failed_esa = fov.StarField(
         np.array([]), np.array([]), np.array([]), np.array([]),

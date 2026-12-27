@@ -330,3 +330,91 @@ def test_exofop_failure_cache_expires_after_30_seconds(outage, failure):
     assert get.call_count == 2
     assert exofop.fetch_target_by_name('HIP 67522', _now=4630) == recovered
     assert get.call_count == 3
+
+
+# --- VizieR at CDS fails, the Harvard copy answers ---------------------------
+
+class _FakeVizier:
+    """Stands in for ``astroquery.vizier.Vizier``; ``answers`` maps a server to
+    a result or an exception."""
+
+    def __init__(self, answers):
+        self.answers, self.asked = answers, []
+
+    def __call__(self, *, vizier_server, columns, row_limit, timeout):
+        def query_region(coord, radius, catalog):
+            self.asked.append((vizier_server, timeout))
+            answer = self.answers[vizier_server]
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+        return Mock(query_region=query_region)
+
+
+CDS, HARVARD = 'vizier.cds.unistra.fr', 'vizier.cfa.harvard.edu'
+
+
+@pytest.fixture
+def ps1_match():
+    from astropy.table import Table
+    from astroquery.utils import TableList
+
+    table = Table({'_r': [2.0, 0.1], 'gmag': [15.0, 11.1], 'rmag': [15.0, 10.6],
+                   'imag': [15.0, 10.4], 'zmag': [15.0, 10.3]})
+    table.meta['name'] = 'II/349/ps1'
+    return TableList({'II/349/ps1': table})
+
+
+def _servers(monkeypatch, cds, harvard):
+    fake = _FakeVizier({CDS: cds, HARVARD: harvard})
+    monkeypatch.setattr(exposure, '_Vizier', fake)
+    monkeypatch.setattr(exposure.time, 'sleep', lambda s: None)
+    return fake
+
+
+def test_magnitudes_come_from_harvard_when_cds_fails(monkeypatch, ps1_match):
+    fake = _servers(monkeypatch, RuntimeError('404 Not Found'), ps1_match)
+    mags, source = exposure.lookup_magnitudes(61.3316, 20.1572, return_source=True)
+    assert mags == {'gp': 11.1, 'rp': 10.6, 'ip': 10.4, 'zs': 10.3}
+    assert 'Pan-STARRS DR1' in source
+    assert [server for server, _ in fake.asked] == [CDS, HARVARD]
+
+
+def test_a_hung_cds_leaves_time_for_harvard_in_the_measured_stage(monkeypatch, ps1_match):
+    fake = _servers(monkeypatch, RuntimeError('404 Not Found'), ps1_match)
+    exposure.lookup_magnitudes(61.3316, 20.1572)
+    assert fake.asked[0][1] <= exposure._LOOKUP_STAGE_CAP_S['measured'] / 2
+
+
+def test_harvard_is_not_asked_when_cds_answers(monkeypatch, ps1_match):
+    fake = _servers(monkeypatch, ps1_match, RuntimeError('must not be asked'))
+    assert exposure.lookup_magnitudes(61.3316, 20.1572)
+    # An answer without a match is an answer: only the wider cones follow.
+    fake.answers[CDS] = []
+    assert exposure.lookup_magnitudes(61.3316, 20.1572) is None
+    assert {server for server, _ in fake.asked} == {CDS}
+
+
+def test_both_vizier_servers_down_gives_up(monkeypatch):
+    fake = _servers(monkeypatch, RuntimeError('down'), RuntimeError('down'))
+    assert exposure._query_vizier_catalog(None, 'II/349/ps1', ['gmag'], 3.0) is None
+    assert [server for server, _ in fake.asked] == [CDS, HARVARD, HARVARD]
+
+
+# --- names in the local catalogs ---------------------------------------------
+
+def test_a_name_in_the_local_catalog_needs_no_name_service(outage, monkeypatch):
+    sesame = Mock(side_effect=AssertionError('name service must not be asked'))
+    monkeypatch.setattr(exposure, 'resolve_target_coords', sesame)
+    monkeypatch.setattr(exofop.catalog, '_query_target_coordinates',
+                        lambda name: {'ra': 61.33, 'dec': 20.16, 'source': 'nasa'})
+    monkeypatch.setattr(exposure, 'lookup_magnitudes', lambda *a, **k: ({'gp': 11.1}, 'PS1'))
+    result = lookup()
+    assert (result['ok'], result['ra'], result['dec'], result['mags']) == (True, 61.33, 20.16, {'gp': 11.1})
+
+
+def test_a_name_missing_from_the_local_catalog_still_uses_the_name_service(outage, monkeypatch):
+    monkeypatch.setattr(exofop.catalog, '_query_target_coordinates', lambda name: None)
+    monkeypatch.setattr(exposure, 'resolve_target_coords', lambda name: (1.0, 2.0))
+    monkeypatch.setattr(exposure, 'lookup_magnitudes', lambda *a, **k: ({'gp': 10}, 'PS1'))
+    assert lookup()['ra'] == 1.0

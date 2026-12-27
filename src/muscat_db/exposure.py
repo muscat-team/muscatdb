@@ -128,7 +128,12 @@ _GRIZ_CATALOGS = (
 # Progressively widen the cone search until a match is found.
 _LOOKUP_RADII_ARCSEC = (3.0, 5.0, 10.0)
 
-# Retry transient Vizier failures with exponential backoff.
+# VizieR at CDS, then its copy at Harvard for when CDS fails. The first timeout
+# is short so that a CDS server that hangs leaves Harvard about half of the
+# "measured" stage above.
+VIZIER_SERVERS = ("vizier.cds.unistra.fr", "vizier.cfa.harvard.edu")
+_VIZIER_CDS_TIMEOUT_S = 7.0
+_VIZIER_TIMEOUT_S = 60.0
 _VIZIER_RETRIES = 3
 _VIZIER_BACKOFF_SEC = 1.0
 
@@ -569,22 +574,31 @@ def _clean_mag(val) -> float | None:
 
 
 def _query_vizier_catalog(coord, catalog: str, columns: list[str], radius_arcsec: float):
-    """Query a single Vizier catalog with retry/backoff.
+    """Query a single Vizier catalog, at CDS and then at Harvard.
+
+    CDS is asked once and Harvard up to twice. An answer without a match ends
+    the query: only a failed request moves on to the next attempt.
 
     Returns the matched, distance-sorted table, or None if no rows or all
     attempts failed.
     """
-    _Vizier.ROW_LIMIT = -1
-    _Vizier.columns = columns
+    cds, harvard = VIZIER_SERVERS
     last_exc: Exception | None = None
     for attempt in range(_VIZIER_RETRIES):
+        if attempt > 1:  # the same server again
+            time.sleep(_VIZIER_BACKOFF_SEC)
         try:
-            result = _Vizier.query_region(
+            # One instance per request: the shared one is not safe to
+            # reconfigure while other threads query with it.
+            vizier = _Vizier(
+                vizier_server=harvard if attempt else cds, columns=columns, row_limit=-1,
+                timeout=_VIZIER_TIMEOUT_S if attempt else _VIZIER_CDS_TIMEOUT_S,
+            )
+            result = vizier.query_region(
                 coord, radius=radius_arcsec * u.arcsec, catalog=catalog
             )
-        except Exception as exc:  # transient network/server error → retry
+        except Exception as exc:  # network/server error → next attempt
             last_exc = exc
-            time.sleep(_VIZIER_BACKOFF_SEC * (2 ** attempt))
             continue
         if not result or catalog not in [r.meta.get("name") for r in result]:
             return None
@@ -827,14 +841,21 @@ def lookup_target_magnitudes(target: str):
     why measured photometry was unavailable. The whole lookup shares one
     wall-clock budget (``_LOOKUP_TOTAL_TIMEOUT_S``); a stage that runs out of
     time counts as unavailable and the next fallback is tried.
+
+    The position comes from the local NASA/TOI catalogs when they list the
+    target, so those names need no online name service.
     """
-    from muscat_db import exofop
+    from muscat_db import catalog, exofop
 
     deadline = time.monotonic() + _LOOKUP_TOTAL_TIMEOUT_S
     reasons = []
-    coords = _run_stage("resolve", deadline, resolve_target_coords, target)
-    if coords is _STAGE_TIMED_OUT:
-        coords = None
+    local = catalog.resolve_target_astrometry(target, allow_remote=False)
+    if local:
+        coords = (local["ra"], local["dec"])
+    else:
+        coords = _run_stage("resolve", deadline, resolve_target_coords, target)
+        if coords is _STAGE_TIMED_OUT:
+            coords = None
     if coords:
         mags = source = None
         try:
