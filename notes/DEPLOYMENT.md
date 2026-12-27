@@ -1120,7 +1120,7 @@ The current pins are:
 
 | Engine | Repository | Commit | Candidate environment |
 |---|---|---|---|
-| prose2 | `jpdeleon/prose2` | `d1ee10bc58de2d14d0812c350d9ee421f8565b9c` (v3.10.0) | `prose-prod-3.10.0` |
+| prose2 | `jpdeleon/prose2` | `2ccab8fe35841a3e3766cabe13593022e6f093aa` (v3.11.1) | `prose-prod-3.11.1` |
 | timer | `john-livingston/timer` | `b8428258c9b62266532173af4abd7fbafee6dcef` | `timer-prod-b8428258` |
 | harmonic | `john-livingston/harmonic` | `a32fb8e32ca776e0e6e7dc92ad4232cef1f12194` | `harmonic-prod-a32fb8e3` |
 

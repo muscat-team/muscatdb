@@ -13,7 +13,7 @@ import hashlib
 from pathlib import Path
 
 SNAPSHOT = Path(__file__).with_name("_prose_telescopes.yaml")
-SNAPSHOT_SHA256 = "8d37fd24fcf8ef4aa98d524ffe83029a2c77a35b3f155f428ecb121957aded6d"
+SNAPSHOT_SHA256 = "cd197ae2e42606dccd75ee8c0333da51e559798cd0ef7b7fc414fe34c4fc6c86"
 
 
 def snapshot_bytes(config_file: Path | None = None) -> bytes:

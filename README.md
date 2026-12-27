@@ -28,21 +28,24 @@ commits installed in separate environments, selected by `deploy/engines.toml`
 and `deploy/workers.toml`. muscat-db stores their inputs, launches them as
 background jobs, and renders their outputs; the science lives in the packages.
 
-The photometry pin is prose2 3.10.0, installed in `prose-prod-3.10.0`.
-This release reports per-band outcomes and can add an undetected target at
-its position from a trusted WCS. It also improves Gaia querying and frame
-alignment for sparse fields. Photometry retains per-frame saturation screening,
-exposure-midpoint timestamps, and comparison-star selection controls in the
-**Precision** section. A band whose target cannot be located, either as a
+The photometry pin is prose2 3.11.1, installed in `prose-prod-3.11.1`.
+This release sizes apertures and sky annuli from each band's PSF, reads Gaia
+DR4, fixes each source's centroid method across the night, and caps outliers
+before weighting comparison stars. It also keeps aligned frames that a spurious
+detection used to discard, finishes reductions when SIMBAD is unavailable, and
+subtracts unmatched darks correctly without a master bias. Photometry retains
+per-frame saturation screening, exposure-midpoint timestamps, and
+comparison-star selection controls in the **Precision** section. A band whose target cannot be located, either as a
 detected source or at a trusted on-detector position, fails and produces a
 numbered reference chart for selecting the target with `--tID`. See
 [target identification](docs/science.md#target-identification) before relying
 on a target that was not detected.
 Existing reductions and transit fits keep their original results; rerun them
 under a new run name to obtain the corrections while preserving the comparison.
-CSV/NPZ formats and existing command options remain compatible. The new
-`--workers`, `--chunksize`, and `--plots` options retain prose2's defaults in the
-web interface. See [the engine deployment procedure](notes/DEPLOYMENT.md)
+NPZ formats and existing command options remain compatible. Light-curve CSVs
+no longer include `GJD_UTC` or `PeakRadius(pix)`; neither column was ever
+passed to timer. The new `--workers`, `--chunksize`, and `--plots` options
+retain prose2's defaults in the web interface. See [the engine deployment procedure](notes/DEPLOYMENT.md)
 for coordinated web/worker activation and rollback.
 
 | Stage | Engine | Sampler | Outputs |
