@@ -593,6 +593,27 @@ def test_start_ttv_fit_never_sends_prior_flags(db, monkeypatch):
             job.logf.close()
 
 
+def test_start_ttv_fit_keeps_zero_burn_and_seed(db, monkeypatch):
+    launched = []
+    monkeypatch.setattr(ttv, "_harmonic_prefix", lambda: ["harmonic"])
+    monkeypatch.setattr(ttv, "_harmonic_version", lambda: "0.0.0")
+    monkeypatch.setattr(ttv.subprocess, "Popen", lambda cmd, **_k: launched.append(cmd) or _Proc())
+    monkeypatch.setattr(ttv, "_TTV_JOBS", {})
+    monkeypatch.setattr("muscat_db.database.save_job", lambda **_k: None)
+
+    options = _ttv_options(inputs=[_point()], run_name="r1")
+    options.update(burn=0, seed=0)
+    result = ttv.start_ttv_fit(TARGET, options, "erin")
+    try:
+        assert result["ok"] is True
+        assert len(launched) == 1
+        assert launched[0][launched[0].index("-b") + 1] == "0"
+        assert launched[0][launched[0].index("--seed") + 1] == "0"
+    finally:
+        for job in ttv._TTV_JOBS.values():
+            job.logf.close()
+
+
 # -- review of #245: record contents must not over-expose ---------------------
 
 

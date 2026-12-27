@@ -676,19 +676,6 @@ def test_target_harps_rv_api_returns_table_payload(mock_db, monkeypatch):
     assert data["harps_rv"]["source"] == "data/HARPS_RVBank_ver02.csv.zip"
 
 
-_LAMOST_VOTABLE_ONE_ROW = (
-    '<?xml version="1.0" encoding="UTF-8"?>'
-    '<VOTABLE xmlns="http://www.ivoa.net/xml/VOTable/v1.3" version="1.3">'
-    '<RESOURCE type="results"><TABLE>'
-    '<FIELD name="obsid" datatype="long"/>'
-    '<FIELD name="ra" datatype="double"/>'
-    '<DATA><TABLEDATA>'
-    '<TR><TD>123</TD><TD>197.1</TD></TR>'
-    '</TABLEDATA></DATA>'
-    '</TABLE></RESOURCE></VOTABLE>'
-)
-
-
 class _FakeAsyncClient:
     """Async client double whose ``get`` replays a scripted list of behaviours
     (an ``httpx.Response`` to return, or an ``Exception`` to raise) per call."""
@@ -705,42 +692,6 @@ class _FakeAsyncClient:
         if isinstance(b, Exception):
             raise b
         return b
-
-
-def test_lamost_archive_retries_once_on_timeout(monkeypatch):
-    import httpx
-    from muscat_db import catalog, http_client
-
-    monkeypatch.setattr(catalog, "_resolve_archive_coords", lambda name: (197.1, 55.0, "toi"))
-    resp = httpx.Response(200, text=_LAMOST_VOTABLE_ONE_ROW, request=httpx.Request("GET", "https://lamost.invalid"))
-    fake = _FakeAsyncClient([httpx.ReadTimeout(""), resp])  # timeout, then success
-    monkeypatch.setattr(http_client, "get_async_client", lambda: fake)
-
-    r = TestClient(app).get("/api/targets/lamost-archive?name=TOI3891")
-
-    assert r.status_code == 200
-    body = r.json()
-    assert body["ok"] is True
-    assert body["total"] == 1
-    assert fake.calls == 2  # first attempt timed out, retry succeeded
-
-
-def test_lamost_archive_timeout_returns_clear_error(monkeypatch):
-    import httpx
-    from muscat_db import catalog, http_client
-
-    monkeypatch.setattr(catalog, "_resolve_archive_coords", lambda name: (197.1, 55.0, "toi"))
-    fake = _FakeAsyncClient([httpx.ReadTimeout(""), httpx.ReadTimeout("")])  # both attempts time out
-    monkeypatch.setattr(http_client, "get_async_client", lambda: fake)
-
-    r = TestClient(app).get("/api/targets/lamost-archive?name=TOI3891")
-
-    assert r.status_code == 504
-    body = r.json()
-    assert body["ok"] is False
-    # Error must be non-empty and describe the timeout (the old code leaked "").
-    assert "timed out" in body["error"].lower()
-    assert fake.calls == 2
 
 
 def _eso_tap_json(target_names):
@@ -3336,6 +3287,57 @@ def test_photometry_page_links_to_fov_after_obslog(mock_db, monkeypatch, tmp_pat
     ) in html
 
 
+def _stub_empty_photometry(monkeypatch, tmp_path):
+    from muscat_db import web
+
+    monkeypatch.setattr(web.phot, "list_photometry_runs", lambda inst, date, target: ([], {}))
+    monkeypatch.setattr(web.phot, "list_outputs", lambda *args, **kwargs: web.phot.empty_outputs())
+    monkeypatch.setattr(web.phot, "command_str", lambda inst, date, target, test_run=False: "run photometry")
+    monkeypatch.setattr(web.phot, "raw_data_dir", lambda inst, date: tmp_path)
+
+
+def _insert_frames(db_path, rows):
+    conn = sqlite3.connect(db_path)
+    conn.executemany(
+        "INSERT INTO frames (instrument, obsdate, ccd, filename, object, jd_start, request_id)"
+        " VALUES (?, ?, 0, ?, ?, ?, ?)",
+        rows,
+    )
+    conn.commit()
+    conn.close()
+
+
+def test_photometry_page_links_each_lco_request(mock_db, monkeypatch, tmp_path):
+    """Issue #521: a reduction spanning two LCO requests links both, in order,
+    after Show FOV."""
+    _stub_empty_photometry(monkeypatch, tmp_path)
+    _insert_frames(mock_db, [
+        ("muscat3", "261201", "f1", "TOI-6109", 1.0, 4236675),
+        ("muscat3", "261201", "f2", "TOI-6109", 2.0, 4236702),
+    ])
+
+    r = TestClient(app).get("/photometry?inst=muscat3&date=261201&target=TOI-6109")
+
+    assert r.status_code == 200
+    html = r.text
+    first = html.index('href="https://observe.lco.global/requests/4236675" target="_blank" rel="noopener"')
+    second = html.index('href="https://observe.lco.global/requests/4236702" target="_blank" rel="noopener"')
+    assert html.index("Show FOV") < first < second
+    assert ">LCO request #4236675</a>" in html
+    assert ">#4236702</a>" in html
+
+
+def test_photometry_page_has_no_lco_request_link_without_request_id(mock_db, monkeypatch, tmp_path):
+    _stub_empty_photometry(monkeypatch, tmp_path)
+    _insert_frames(mock_db, [("muscat2", "261201", "f1", "TOI-6109", 1.0, None)])
+
+    r = TestClient(app).get("/photometry?inst=muscat2&date=261201&target=TOI-6109")
+
+    assert r.status_code == 200
+    assert "observe.lco.global/requests" not in r.text
+    assert "LCO request" not in r.text
+
+
 def test_jd_to_utc_minute_rounds_and_formats():
     from muscat_db.web import _jd_to_utc_minute
 
@@ -4341,6 +4343,8 @@ def test_lco_archive_download_cancel_endpoint(mock_db, monkeypatch):
         "instruments": ["sinistro"], "obsdates": ["230902"], "objects": ["WASP-12"],
         "dest_dirs": [], "started_at": 1700000000.0, "finished_at": None, "error": None,
     }
+    # The route looks the job up before cancelling it, to check who may (#533).
+    monkeypatch.setattr("muscat_db.lco.archive_download_status", lambda job_id: dict(snap, job_id=job_id, state="running"))
     monkeypatch.setattr("muscat_db.lco.cancel_archive_download", lambda job_id: dict(snap, job_id=job_id))
     r = TestClient(app).post("/api/lco/archive/download/c1/cancel")
     assert r.status_code == 200

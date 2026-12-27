@@ -136,7 +136,7 @@ def _restore_static_site_env():
 
 @pytest.fixture(autouse=True)
 def _isolate_db_backup_dir(monkeypatch, tmp_path_factory):
-    """Keep build_db()'s pre-rebuild snapshots out of the real ``~/temp``.
+    """Keep build_db()'s pre-rebuild snapshots out of the host backup directory.
 
     Every build_db() over an existing file now snapshots it first; without
     this, each such test would write (and prune!) real backups on the host.

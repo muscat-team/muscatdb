@@ -215,6 +215,10 @@ def test_ttv_amplitude_starts_from_the_largest_o_minus_c(page):
 def _seed_amplitudes(page, results) -> dict:
     """Generate the [INIT] block from a given linear-fit result and parse it."""
     _set_planets(page, [('b', '10'), ('c', '15.2')])
+    # Editing a planet queues the page's own fit, whose answer replaces
+    # fitResults and the INI. Let it finish before injecting a result.
+    page.wait_for_function(
+        "computeFitTimer === null && getComputedStyle(document.getElementById('loader')).display === 'none'")
     page.evaluate("results => { fitResults = results; rebuildINI(false); }", results)
     return _ini(page)
 
@@ -421,3 +425,20 @@ def test_pending_auto_fit_does_not_interrupt_adding_a_planet(page):
     with page.expect_response('**/api/ephemeris/calculate'):
         page.clock.run_for(500)
     expect(page.locator('#message-modal')).not_to_be_visible()
+
+
+def test_ttv_launch_keeps_zero_burn_in_and_seed(page):
+    from tests.browser.helpers import reveal
+    page.route("**/api/ttv-fit/start", lambda route: route.fulfill(json={"ok": False, "error": "test launch"}))
+    _load_toi1000(page)
+    for epoch in EPOCHS:
+        with page.expect_response("**/api/ephemeris/calculate"):
+            _add_transit_center(page, T0 + epoch * PERIOD)
+    reveal(page, "#opt-burn")
+    page.fill("#opt-burn", "0")
+    page.fill("#opt-seed", "0")
+    with page.expect_request("**/api/ttv-fit/start") as launch:
+        page.locator("#run-ttv-btn").click()
+    options = launch.value.post_data_json["options"]
+    assert options["burn"] == 0
+    assert options["seed"] == 0

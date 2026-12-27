@@ -647,3 +647,31 @@ automatically on every push to their branch. #26 and #131 are closed.
 **Live-verification reminders:** after deploy the server runs via bare `uvicorn`
 (no `--reload`); HTML/JS changes need a server restart to show. Server runs in tmux
 `muscatdbgui` (prod) / `muscatdb-test` (staging).
+
+
+### Recovery after a reboot or web-process exit (#483)
+
+The production and staging deploy polls each take a lock in their checkout's
+`logs/` directory. If the checkout matches its last verified SHA and its
+loopback port refuses a connection, the poll starts the installed web command
+in the configured tmux session and waits for `/healthz`. The app always runs
+in the session's window named `web`, and deploy and recovery both act on that
+window only. Recovery restarts a `web` window still there (nothing is
+listening, so it holds the app's own dead pane); otherwise it opens a new
+`web` window beside any other panes, or creates the session if it is missing.
+A deploy into an existing session with no `web` window refuses, alerts and
+names the `tmux rename-window` command to run: it cannot tell which window
+holds the app. Git network calls
+time out after `PULL_DEPLOY_GIT_TIMEOUT_S` (120 s) and `uv sync` after
+`PULL_DEPLOY_UV_TIMEOUT_S` (600 s), so neither can hold the lock and silently
+block later polls, recovery included. This path works
+offline. The checkout's virtual environment, web settings and configured
+database must already be available. A failed recovery is retried by the next
+five-minute poll. Recovery alerts report the outage and the return to health.
+
+A slow web response alone does not trigger recovery. Before deliberately
+stopping a web server for maintenance, comment out its cron line, or the next
+poll starts it again. To verify on staging
+after deployment, stop the staging session during an agreed interruption.
+Within one poll, check port 8003, the authenticated staging GUI and its
+database. At the next planned reboot, repeat the checks for both environments.

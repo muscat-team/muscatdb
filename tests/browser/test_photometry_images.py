@@ -51,7 +51,9 @@ def test_initial_loading_and_mobile_layout(page, width):
     page.add_init_script("window.imageCLS = 0; new PerformanceObserver(list => { for (const e of list.getEntries()) if (!e.hadRecentInput) window.imageCLS += e.value; }).observe({type: 'layout-shift', buffered: true});")
     requests = []
     page.on('request', lambda r: requests.append(r.url) if '/api/photometry/file/' in r.url else None)
-    page.goto(URL)
+    with page.expect_response(lambda response: '_lightcurves.png?' in response.url) as pending:
+        page.goto(URL)
+    assert pending.value.headers['content-type'] == 'image/webp'
     first = page.locator('img[alt="lightcurves"]')
     expect(first).to_be_visible()
     page.wait_for_function("() => document.querySelector('img[alt=lightcurves]').naturalWidth > 0")

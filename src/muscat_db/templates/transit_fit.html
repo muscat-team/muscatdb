@@ -1245,12 +1245,9 @@
     }
   }
 
-  function getDefaultQueryTarget(letter) {
+  function getDefaultQueryTarget() {
     var mainTargetInput = document.getElementById('archive-target-input');
-    var mainTarget = mainTargetInput ? mainTargetInput.value.trim() : '';
-    if (!mainTarget) return '';
-    var base = mainTarget.replace(/\s+[a-zA-Z]$/, '').trim();
-    return base + ' ' + letter;
+    return mainTargetInput ? mainTargetInput.value.trim().replace(/\s+[b-z]$/, '') : '';
   }
 
   function getNextPlanetLetter() {
@@ -1438,9 +1435,9 @@
     document.querySelectorAll('.planet-card').forEach(validatePlanetCard);
   }
 
-  function emptyPlanetValues(letter) {
+  function emptyPlanetValues() {
     return {
-      query_target: getDefaultQueryTarget(letter),
+      query_target: getDefaultQueryTarget(),
       period: '', period_unc: '',
       t0: '', t0_unc: '',
       dur: '', dur_unc: '',
@@ -1450,8 +1447,8 @@
     };
   }
 
-  function addedPlanetValues(letter) {
-    var values = emptyPlanetValues(letter);
+  function addedPlanetValues() {
+    var values = emptyPlanetValues();
     var existingCard = document.querySelector('.planet-card');
     if (!existingCard) return values;
 
@@ -1473,7 +1470,7 @@
   function storedPlanetValues(stored, letter, firstLetter) {
     var vals = {
       source: stored['query_source_' + letter] || 'nasa',
-      query_target: stored['query_target_' + letter] || getDefaultQueryTarget(letter),
+      query_target: stored['query_target_' + letter] || getDefaultQueryTarget(),
       period: stored['period_' + letter] !== undefined ? stored['period_' + letter] : '',
       period_unc: stored['period_unc_' + letter] !== undefined ? stored['period_unc_' + letter] : '',
       t0: stored['t0_' + letter] !== undefined ? stored['t0_' + letter] : '',
@@ -1526,7 +1523,7 @@
     card.style.marginTop = '1rem';
     card.style.position = 'relative';
 
-    var defaultQuery = values && values.query_target ? values.query_target : getDefaultQueryTarget(letter);
+    var defaultQuery = values && values.query_target ? values.query_target : getDefaultQueryTarget();
     var savedSource = (values && values.source) ? values.source : 'nasa';
     var isFirst = container.children.length === 0;
 
@@ -1742,7 +1739,8 @@
         runId = parts[3] || '';
       }
 
-      fetch('/api/transit-fit/query-archive?target=' + encodeURIComponent(targetVal) + '&source=' + encodeURIComponent(apiSource) + '&inst=' + encodeURIComponent(runInst) + '&date=' + encodeURIComponent(runDate) + '&run_id=' + encodeURIComponent(runId))
+      var requestedPlanet = letterInput.value.trim().toLowerCase();
+      fetch('/api/transit-fit/query-archive?planet=' + encodeURIComponent(requestedPlanet) + '&target=' + encodeURIComponent(targetVal) + '&source=' + encodeURIComponent(apiSource) + '&inst=' + encodeURIComponent(runInst) + '&date=' + encodeURIComponent(runDate) + '&run_id=' + encodeURIComponent(runId))
         .then(function(res) {
           if (!res.ok) {
             return res.json().then(function(err) { throw new Error(err.error || 'Failed to query archive'); });
@@ -1754,6 +1752,10 @@
             throw new Error(data.error || 'No parameters found.');
           }
           var params = data.params;
+          if (!requestedPlanet || params.planets !== requestedPlanet ||
+              letterInput.value.trim().toLowerCase() !== requestedPlanet) {
+            throw new Error('Archive parameters do not match the selected planet.');
+          }
 
           // The archive returns mean,unc values -> reset prior fields to Gaussian
           // and fill each single comma-separated field.
@@ -1776,23 +1778,6 @@
           if (plBadge) {
             if (params.pl_ref) { plBadge.textContent = sourceLabel; plBadge.className = 'ephem-src'; }
             else { plBadge.textContent = '\u2014'; plBadge.className = 'ephem-src none'; }
-          }
-
-          // NASA names carry the letter ("HIP 67522 b"); TOI designations encode
-          // it as a candidate index ("TOI-1404.02"), which the API resolves into
-          // params.planets. Fall back to that so a .02 query lands on planet c.
-          var potentialLetter = '';
-          if (data.pl_name && data.pl_name.length > 2 && data.pl_name.indexOf(' ') !== -1) {
-            var parts = data.pl_name.split(' ');
-            potentialLetter = parts[parts.length - 1].toLowerCase();
-          }
-          if (potentialLetter.length !== 1 && params.planets) {
-            potentialLetter = params.planets.trim().toLowerCase();
-          }
-          if (potentialLetter.length === 1 && potentialLetter >= 'b' && potentialLetter <= 'z') {
-            letterInput.value = potentialLetter;
-            card.setAttribute('data-planet', potentialLetter);
-            syncPlanetsInput();
           }
 
           updateTransitCenters();
@@ -1925,7 +1910,7 @@
       // Default: every star/planet field empty (populated only when the user
       // queries the archive), except b and Rp/R* which default to Uniform
       // priors over their physical limits (b: [0,1], ror: [0,0.5]).
-      addPlanetCard(defaultLetter, emptyPlanetValues(defaultLetter), true);
+      addPlanetCard(defaultLetter, emptyPlanetValues(), true);
       return;
     }
 
@@ -2060,7 +2045,7 @@
       var container = document.getElementById('planet-cards-container');
       if (container) {
         container.innerHTML = '';
-        addPlanetCard('b', emptyPlanetValues('b'), true);
+        addPlanetCard('b', emptyPlanetValues(), true);
       }
 
       saveOptions();
@@ -2167,7 +2152,7 @@
   if (addPlanetBtn) {
     addPlanetBtn.addEventListener('click', function() {
       var nextLetter = getNextPlanetLetter();
-      addPlanetCard(nextLetter, addedPlanetValues(nextLetter));
+      addPlanetCard(nextLetter, addedPlanetValues());
     });
   }
 

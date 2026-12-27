@@ -200,17 +200,36 @@ def test_ttv_and_archive_sections_render_their_job_types(page, live_server):
     expect(page.locator("#th-tip")).to_contain_text("Frame download progress")
 
 
-def test_done_run_without_gaia_shows_a_warning_not_an_error(page, live_server, monkeypatch):
-    # The stored warning reads as "Done with warnings", never as red error text (#502).
+@pytest.mark.parametrize("historical", [True, False])
+def test_done_run_without_gaia_shows_a_warning_not_an_error(page, live_server, monkeypatch, tmp_path, historical):
     from muscat_db import photometry, transit_fit, ttv_fit
     for engine in (photometry, transit_fit, ttv_fit):
         monkeypatch.setattr(engine, 'sync_jobs', lambda: None)
-    live_server.sql("UPDATE jobs SET error_desc = ? WHERE key = ?", (photometry.NO_GAIA_WARNING, DONE_KEY))
+    if historical:
+        log = tmp_path / 'historical.log'
+        log.write_text("Gaia query unavailable (GaiaCatalog) and no cache; using FWHM-only geometry\n")
+        monkeypatch.setattr(photometry, 'log_path', lambda inst, date, target, run_id: log if run_id == RUN_ID else None)
+    else:
+        live_server.sql("UPDATE jobs SET error_desc = ? WHERE key = ?", (photometry.NO_GAIA_WARNING, DONE_KEY))
+    watched = page.request.get('/api/jobs/status', params={'watch': DONE_KEY}).json()
+    assert watched['finished'][DONE_KEY]['warnings'] == [photometry.NO_GAIA_WARNING]
+    status = page.request.get('/api/photometry/status', params={
+        'inst': 'muscat3', 'date': '261001', 'target': 'TOI-1000', 'run': RUN_ID,
+    }).json()
+    assert status['warnings'] == [photometry.NO_GAIA_WARNING]
     page.goto('/jobs')
     row = _row(page, DONE_KEY)
     expect(row.locator('.status-cell')).to_contain_text('Done with warnings')
     expect(row.locator('.status-cell')).to_contain_text('Reduced without Gaia')
     expect(row.locator('.error-desc')).to_have_count(0)
+    chip = page.locator('.job-count[data-status="warnings"]')
+    expect(chip.locator('.job-count-num')).to_have_text('1', timeout=2000)
+    chip.click()
+    expect(row).to_be_visible()
+    expect(page.locator('.job-row:visible')).to_have_count(1)
+    page.reload()
+    expect(page.locator('.job-row:visible')).to_have_count(1)
+    expect(row).to_be_visible()
 
 
 def test_run_finishing_without_gaia_updates_to_a_warning(page, active_job):

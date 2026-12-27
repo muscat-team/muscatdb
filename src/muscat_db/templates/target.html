@@ -111,6 +111,9 @@
               {% else %}
                 <span style="color: var(--red);" title="{% if dataset.telescopes %}Awaiting full photometry for one or more telescopes{% else %}No photometry or test-run only{% endif %}">N</span>
               {% endif %}
+              {% if dataset.coverage %}
+                <a href="/photometry?inst={{ dataset.instrument }}&amp;date={{ dataset.date }}&amp;target={{ dataset.object | urlencode }}&amp;run={{ dataset.coverage[0] | urlencode }}" title="Latest completed science run">{{ dataset.coverage[1] }}</a>
+              {% endif %}
             </td>
             <td style="text-align:center;">
               <a href="/transit-fit?inst={{ dataset.instrument }}&date={{ dataset.date }}&target={{ dataset.object | urlencode }}" title="transit fit" style="text-decoration:none;">📈</a>
@@ -1466,7 +1469,7 @@
   <details class="adv" id="lamost-archive-details" style="margin-top: 1rem;">
     <summary><span id="lamost-archive-summary">LAMOST Archive Spectra</span></summary>
     <div style="margin-top: 0.5rem;">
-      <p class="hint" id="lamost-archive-status" style="margin-top: 0;">Open this section to search the LAMOST DR11 Medium-Resolution Survey for spectra of this target. <a href="https://www.lamost.org/dr11/v2.0/medcas/search" target="_blank" rel="noopener">Open LAMOST search portal</a>.</p>
+      <p class="hint" id="lamost-archive-status" style="margin-top: 0;">Open this section to search LAMOST for low- and medium-resolution spectra of this target (DR11, plus DR8 spectra that DR11 no longer has). <a href="https://www.lamost.org/dr11/v2.0/" target="_blank" rel="noopener">Open LAMOST search portal</a>.</p>
       <div id="lamost-archive-content"></div>
     </div>
   </details>
@@ -1488,7 +1491,9 @@
 
       function lamostDownloadUrl(row) {
         if (!row.obsid) return null;
-        return 'http://www.lamost.org/dr11/v2.0/medspectrum/fits/' + row.obsid + '?token=';
+        const release = row.release === 'DR8' ? 'dr8' : 'dr11';
+        const kind = row.survey === 'MRS' ? 'medspectrum' : 'spectrum';
+        return 'https://www.lamost.org/' + release + '/v2.0/' + kind + '/fits/' + row.obsid + '?token=';
       }
 
       function renderTable(data) {
@@ -1498,7 +1503,7 @@
         const link = document.createElement('p');
         link.className = 'hint';
         link.style.marginTop = '0';
-        link.innerHTML = '<a href="https://www.lamost.org/dr11/v2.0/medcas/search" target="_blank" rel="noopener noreferrer">Open LAMOST search portal</a>';
+        link.innerHTML = '<a href="https://www.lamost.org/dr11/v2.0/" target="_blank" rel="noopener noreferrer">Open LAMOST search portal</a>';
         wrap.appendChild(link);
         wrap.className = 'csv-wrap';
         const table = document.createElement('table');
@@ -1507,7 +1512,6 @@
         const thead = document.createElement('thead');
         const headRow = document.createElement('tr');
         columns.forEach(col => {
-          if (col === 'spec') return;
           const th = document.createElement('th');
           th.textContent = col;
           headRow.appendChild(th);
@@ -1521,7 +1525,6 @@
         rows.forEach(row => {
           const tr = document.createElement('tr');
           columns.forEach(col => {
-            if (col === 'spec') return;
             const td = document.createElement('td');
             const value = row[col] !== null && row[col] !== undefined ? row[col] : '';
             if (/^-?\d/.test(value)) td.className = 'mono';
@@ -1549,7 +1552,7 @@
       function loadLamostArchive() {
         if (loaded || loading) return;
         loading = true;
-        status.textContent = 'Querying LAMOST DR11 archive...';
+        status.textContent = 'Querying LAMOST archive...';
         status.style.color = 'var(--text-dim)';
         fetch('/api/targets/lamost-archive?name=' + encodeURIComponent(targetName))
           .then(res => {
@@ -1568,12 +1571,13 @@
             clearNode(content);
             if (!total) {
               summary.textContent = 'LAMOST Archive Spectra';
-              status.textContent = 'No LAMOST data found for this target.';
+              status.textContent = 'No LAMOST spectra within ' + data.radius_arcsec + ' arcsec of this target.' + (data.warning ? ' ' + data.warning : '');
               status.style.color = 'var(--text-dim)';
               return;
             }
             summary.textContent = 'LAMOST Archive Spectra (' + total.toLocaleString() + ')';
-            status.textContent = '';
+            status.textContent = 'Matched within ' + data.radius_arcsec + ' arcsec.' + (data.warning ? ' ' + data.warning : '');
+            status.style.color = 'var(--text-dim)';
             renderTable(data);
             loaded = true;
           })

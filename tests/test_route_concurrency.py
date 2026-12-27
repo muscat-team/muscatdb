@@ -13,6 +13,7 @@ the I/O instead of occupying a threadpool slot for the whole request.
 
 import inspect
 
+from fastapi.routing import iter_route_contexts
 from starlette.routing import Route
 
 from muscat_db.web import app
@@ -55,8 +56,10 @@ ASYNC_PATHS = {
 
 def _endpoints_by_path() -> dict[str, object]:
     out = {}
-    for r in app.routes:
-        if isinstance(r, Route):
+    # FastAPI 0.163 keeps an included router as one entry in app.routes, so
+    # its routes are reached through FastAPI's own iterator.
+    for r in iter_route_contexts(app.routes):
+        if isinstance(r.original_route, Route):
             out.setdefault(r.path, r.endpoint)
     return out
 

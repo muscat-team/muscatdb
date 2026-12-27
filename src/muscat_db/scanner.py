@@ -309,6 +309,8 @@ def _process_single_file(filepath: str, inst: InstrumentConfig) -> dict[str, str
         row["PA (deg)"] = kv.get("INST-PA", "")
     if "PROPID" in inst.keys:
         row["PROPID"] = kv.get("PROPID", "")
+    if "REQNUM" in inst.keys:
+        row["REQNUM"] = kv.get("REQNUM", "")
     return row
 
 

@@ -24,6 +24,8 @@ muscat-db runs behind nginx (HTTP Basic Auth) reverse-proxying to uvicorn, insid
 
 `deploy/pull-deploy.sh` deploys each branch to its own checkout, run from a cron entry per checkout (branch, tmux session and port are its three arguments). The script polls `git ls-remote` for a new SHA, resets to it, relaunches, then verifies `/healthz` before recording the deploy as good. The earlier `deploy.yml` push deploy was deleted in #133: GitHub-hosted runners cannot reach this host without the VPN, so it never worked, and the `DEPLOY_PATH_*`/`DEPLOY_TMUX_SESSION_*` actions variables it would have used are unused. Each checkout's `.env` pins the absolute paths above. Both launch uvicorn **without `--reload`** (dropped as part of the #26 host split — see the "Authentication boundary" note below for why `--reload` was harmful). `deploy/setup-nginx.sh` handles first-time nginx setup for production; staging's block lives at `/etc/nginx/sites-available/muscat-db-staging` (`:8002` → `:8003`).
 
+The app runs in its session's tmux window named `web`, and deploy and recovery act on that window only. A deploy into an existing session with no `web` window refuses and alerts, since it cannot tell which window holds the app. Name the app's window once by hand (`tmux rename-window -t muscatdbgui:0 web`, and the same for `muscatdb-test`) after checking with `tmux list-windows -t <session>` which window runs it.
+
 **Cron status (2026-09-10):** both entries are installed and verified. Both went in on 2026-09-06, but staging's next real target hit a real outage the old `send-keys` relaunch could not recover from (fixed in #146 — see `notes/deploy-staging-plan.md` Gate F for the full incident and fix timeline); both entries were pulled by hand before production's poll could hit the same failure. With the fix merged to `test` (`257173d`), staging's entry alone was reinstalled and reverified against a real unattended tick on 2026-09-07. Once #146 released to `main` via #148 (`70de9ec`), production's entry was reinstalled on 2026-09-10 and its first unattended tick deployed `5923c3d -> 70de9ec` cleanly via `respawn-pane -k`, confirmed by `:8001/healthz` returning 200 right after. The Slack failure-alert webhook (`/etc/muscat-db/slack-webhook-url`) was installed on 2026-09-08, so a failed deploy now pages Slack in addition to logging `FAILED`. Gate F (#26, #131) is closed.
 
 Keep nginx's `client_max_body_size` (20m in every `deploy/nginx*.conf`) above `MUSCAT_LCO_ARCHIVE_MAX_PAYLOAD_BYTES` (16 MiB by default). Selecting every row of a large LCO archive search posts several MB of frame metadata, and nginx would otherwise refuse it with an HTML 413 before the app can answer in JSON. A whole-request download posts only the request ID.
@@ -134,7 +136,7 @@ can hold all of them. Production stalled this way twice on 2026-11-07, on
 Jobs-page status polls. `/healthz` and the `/_auth/cf` login check no longer
 wait in that pool, so they keep answering during a stall. To find the cause:
 
-* The server log (tmux pane `muscatdbgui:0`) names each request still waiting
+* The server log (tmux pane `muscatdbgui:web`) names each request still waiting
   for an answer after `MUSCAT_SLOW_REQUEST_S` (2 s) with `request still
   running after …`, and each finished one that took longer with `slow request:`.
   The access log cannot show these: it records a request only once it finishes.
@@ -143,7 +145,7 @@ wait in that pool, so they keep answering during a stall. To find the cause:
   `gdb` and `py-spy` from attaching, so this is the way to see them. With about
   90 threads the dump runs past the pane's scrollback, so set
   `MUSCAT_STACK_DUMP_PATH` in `.web-env` to send it to a file instead.
-* Save the pane before restarting (`tmux capture-pane -p -t muscatdbgui:0 -S
+* Save the pane before restarting (`tmux capture-pane -p -t muscatdbgui:web -S
   -200000 > ~/temp/prod_8001_<date>.log`): a restart clears it.
 
 ### Authentication boundary and deployment verification
@@ -216,7 +218,9 @@ commit within 5 minutes. Do the steps in this order.
    the file is live and about 2.6 GB). A backup taken after the merge already
    holds the new schema and cannot show the old one.
    ```bash
-   python3 -c "import sqlite3; s=sqlite3.connect('file:$MUSCAT_DB_PATH?mode=ro',uri=True); d=sqlite3.connect('$HOME/temp/muscat.db.pre-<release>.<date>'); s.backup(d); d.close(); s.close()"
+   backup_dir="${MUSCAT_DB_BACKUP_DIR:-$HOME/.local/share/muscat-db/backups}"
+   mkdir -p "$backup_dir"
+   python3 -c "import sqlite3; s=sqlite3.connect('file:$MUSCAT_DB_PATH?mode=ro',uri=True); d=sqlite3.connect('$backup_dir/muscat.db.pre-<release>.<date>'); s.backup(d); d.close(); s.close()"
    ```
 2. **Merge the release PR (`test` → `main`) with a merge commit**, never a squash,
    once CI is green on the final `test` head. A later push to `test` dismisses the
@@ -398,6 +402,11 @@ match on the page, not the path.
    recovered). A failed public request includes curl's exit code and error
    text in Slack and the cron log. An unexpected HTTP response includes the
    status and any redirect destination. The local readiness check runs separately.
+   A failed public request (no HTTP response) alerts only after three
+   consecutive failed runs (10 minutes), because ut2's own DNS and outbound
+   path to Cloudflare drop for a run or two several times a day while the
+   tunnel stays ready (#509). Shorter failures appear only in the cron log, as
+   `public request failed (N/3 before alerting)`.
 8. **Verify, team only**, before any collaborator email goes on the allowlist:
    - an unknown email (on the policy, mapped to no user) gets the "no MuSCAT-DB
      account" page; a mapped non-admin sees what `access explain <user>` says.
@@ -419,7 +428,18 @@ deployed, and step 8 has passed. Then one at a time:
 `muscat-db htpasswd set-email <user> <email>`, the grants (`access group …` or
 `access grant-target`), `access explain <user>` to confirm the user sees exactly
 what was granted, and only then the email on the Access policy. Remove it from the policy first
-when someone leaves. Review the policy against `users.email` every few months.
+when someone leaves. Review the policy against `users.email` every few months:
+`muscat-db htpasswd list-emails` shows each mapped user and email, and
+`--plain` prints just the emails, sorted, to compare with the policy's list. It reads
+the database only, so it needs no sudo.
+
+The two listings cover the two ways in. A user can appear in both: an email
+mapping does not remove a password login, so check both lists when revoking access.
+
+| Command | Who it lists | How they sign in | Needs |
+|---|---|---|---|
+| `htpasswd list` | password logins (all admins, some team members) | SSH tunnel (`ssh -L`), then the nginx password prompt | SSH access to the server; reading the file needs root |
+| `htpasswd list-emails` | users with a Cloudflare Access email (collaborators, and anyone else mapped with `set-email`) | Cloudflare Access email one-time PIN | the email on the Access policy; no SSH account needed |
 
 **Patching.** cloudflared runs with `--no-autoupdate`; it updates with
 `sudo apt-get update && sudo apt-get install --only-upgrade cloudflared`, then
@@ -656,12 +676,23 @@ Do not run it against the database a live instance is using.
 
 `deploy/nightly.sh run` ends with `muscat-db backup-control-plane` when the checkout has a `.web-env` (production's does; it supplies `MUSCAT_POSTGRES_DSN` for `muscatdb_prod`). It runs after `build-db`, so a Postgres outage alerts on Slack without holding up the catalog rebuild. The dump is `pg_dump --format=custom`, read back with `pg_restore --list` before it replaces anything, and written as `<dbname>.nightly-<stamp>.dump` beside the `muscat.db` snapshots, under the same `MUSCAT_DB_BACKUP_DIR` and `MUSCAT_DB_BACKUP_KEEP` (default 2). The password reaches `pg_dump` through `PGPASSWORD`, never its command line. Log: `logs/pg-backup.log`.
 
+Before deploying the directory change, set `MUSCAT_DB_BACKUP_DIR` to the
+absolute durable path in the environment that starts `deploy/nightly.sh run`.
+SQLite runs before the PostgreSQL step sources `.web-env`. Check that a
+checkout-specific override in that file agrees with the nightly setting.
+Copy the existing nightly snapshots (including integrity markers and forensic
+copies), dumps, and `dedupe-*.log` files from their current directories.
+Keep the originals until a production nightly run writes both a SQLite
+snapshot that passes `PRAGMA integrity_check` and a PostgreSQL dump readable
+with `pg_restore --list` in the new directory.
+
 Restore, with every worker and the `:8001` web app stopped (they hold connections and would write mid-restore):
 
 ```bash
 .venv/bin/python deploy/workers.py --profile prod down
 source ~/.config/muscatdb/pg.env
-pg_restore --clean --if-exists --dbname "${MUSCAT_POSTGRES_DSN%/*}/muscatdb_prod" ~/temp/muscatdb_prod.nightly-<stamp>.dump
+backup_dir="${MUSCAT_DB_BACKUP_DIR:-$HOME/.local/share/muscat-db/backups}"
+pg_restore --clean --if-exists --dbname "${MUSCAT_POSTGRES_DSN%/*}/muscatdb_prod" "$backup_dir/muscatdb_prod.nightly-<stamp>.dump"
 ```
 
 Jobs that ran after the dump was taken are missing from the restored `jobs` table; their run directories on NFS are untouched.
@@ -836,7 +867,7 @@ the step name and the end of `logs/build-db.log`.
   clean snapshot merely because a rebuild completed.
 - **Anything else** is damage. The copy is kept as
   `muscat.db.nightly-<stamp>.sqlite.INTEGRITY-FAILED` in `$MUSCAT_DB_BACKUP_DIR`
-  (default `~/temp`). Nothing was changed, but no rebuild will run until the file
+  (default `~/.local/share/muscat-db/backups`). Nothing was changed, but no rebuild will run until the file
   is sound.
 
 ### A slow run is not a hung run
@@ -1179,23 +1210,31 @@ recorded SHA-256 values (`muscat_db/prose_config.py` and `engines.toml`) togethe
 Never regenerate the production snapshot automatically at launch or by following
 live symlinks.
 
-### Prose2 3.10.0 candidate (2026-11-26)
+### Prose2 3.10.0 production rollout (2026-12-04)
 
-The candidate environment `prose-prod-3.10.0` was provisioned and verified on
-ut2 from the owner tag and commit listed above. It loaded the frozen configuration
-read-only with 102 telescope aliases and passed `pip check`. Compared with the
-3.9.0 record, the explicit conda packages are identical and the pip freeze
-differs only in the prose commit. Keep `prose-prod-8598ad47` for rollback.
-The frozen telescope configuration carries forward the 3.9.0 definitions with
-updated release provenance. Its SHA-256 is
+Release `ddb31c3` activated `prose-prod-3.10.0` on the production web host
+(ut2, port 8001) and all five photometry workers (ut3–ut7). All six hosts
+verified the pinned `jpdeleon/prose2` commit
+`d1ee10bc58de2d14d0812c350d9ee421f8565b9c` and the read-only telescope
+configuration with 102 aliases. Keep the previous 3.9.0 environment,
+`prose-prod-8598ad47`, for rollback.
+
+The environment was provisioned on ut2 on 2026-11-26 and passed `pip check`.
+Compared with 3.9.0, the explicit conda packages are identical and the pip
+freeze differs only in the prose commit. The frozen telescope definitions
+carry forward with updated release provenance. The configuration SHA-256 is
 `8d37fd24fcf8ef4aa98d524ffe83029a2c77a35b3f155f428ecb121957aded6d`.
 
-Before activation:
+All four pinned-engine integration tests passed. After activation, ut5
+completed the queued full K2-25 canary (`sinistro/211003/K2-25/release_517_canary`).
+Its light curve contained all three expected measurements and its product
+record identified the pinned engine commit.
 
-- Run `deploy/engines.py verify prose` on ut3–ut7; only ut2 is recorded above.
-- Run `tests/test_pinned_engines_slow.py` and compare known datasets with 3.9.0,
-  including a sparse MuSCAT2 field and a muscat4 night. No real-data comparison
-  is recorded for this candidate.
+The MuSCAT2 WASP104b comparison reproduced all 137 fluxes and timestamps.
+For MuSCAT4 TOI-5012, one additional low-signal exposure in `i_narrow`
+raised the 10-minute binned scatter from 2,687 to 9,759 ppm, while the largest
+normalized-flux difference across the 318 shared exposures was 0.000168.
+[Rollout results and benchmark details](https://github.com/muscat-team/muscatdb/pull/517#issuecomment-7407085517)
 
 Behaviour changes to announce, described under
 [target identification](../docs/science.md#target-identification):

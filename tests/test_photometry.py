@@ -7,6 +7,7 @@ optional test exercises the real example reduction when it is present.
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 
@@ -1964,22 +1965,27 @@ class TestReducedWithoutGaia:
         finally:
             self._clear_jobs()
 
-    def test_status_of_a_persisted_run_reports_the_warning(self, monkeypatch, tmp_path):
+    @pytest.mark.parametrize("stored", ["", phot.NO_GAIA_WARNING])
+    def test_status_of_a_persisted_run_reports_the_warning(self, monkeypatch, tmp_path, stored):
         self._clear_jobs()
         rdir = tmp_path / INST / DATE
         rdir.mkdir(parents=True)
-        phot._run_log_path(rdir, INST, DATE, TARGET).write_text(NO_GAIA_LINE + SUCCESS_LINE)
+        log = phot._run_log_path(rdir, INST, DATE, TARGET)
+        log.write_text(NO_GAIA_LINE + SUCCESS_LINE)
         monkeypatch.setattr(phot, "results_dir", lambda inst, date: rdir)
         row = dict(
             key=f"photometry:{INST}/{DATE}/{TARGET}", type="photometry", inst=INST,
             date=DATE, target=TARGET, state="done", returncode=0, elapsed=10,
-            started_at=1.0, error_desc=phot.NO_GAIA_WARNING, run_type="full", params="",
+            started_at=1.0, error_desc=stored, run_type="full", params="",
         )
         monkeypatch.setattr("muscat_db.database.get_persisted_jobs", lambda: [row])
         s = phot.job_status(INST, DATE, TARGET)
         assert s["state"] == "done"
         assert s["warnings"] == [phot.NO_GAIA_WARNING]
         assert s["error_desc"] == ""
+        if not stored:
+            log.write_text(SUCCESS_LINE)
+            assert phot.job_status(INST, DATE, TARGET)["warnings"] == []
 
     def test_lost_parent_success_keeps_the_warning(self, monkeypatch, tmp_path):
         self._clear_jobs()
@@ -2012,6 +2018,184 @@ class TestReducedWithoutGaia:
         saves = self._sync(monkeypatch, [row])
         assert saves[-1]["state"] == "done"
         assert saves[-1]["error_desc"] == ""
+
+
+PARTIAL_LINE = (
+    "2026-12-02 15:35:05 - ERROR: photometry PARTIAL FAILURE: 3/4 bands reduced "
+    "(172s elapsed); failed/skipped=['zs']\n"
+)
+ZS_REASON = "target not located, set --tID"
+
+
+def _band_record(outcome="usable", reason=None):
+    return dict(
+        outcome=outcome, target_index=2 if outcome == "usable" else None,
+        identification_method="wcs_match" if outcome == "usable" else None,
+        comparison_stars=[1, 3] if outcome == "usable" else None,
+        aperture_index=None, aperture_radius_px=None, failure_reason=reason,
+    )
+
+
+def _write_band_outcomes(rdir, failed=("zs",), target=TARGET, version=1):
+    bands = {
+        band: _band_record("failed", ZS_REASON) if band in failed else _band_record()
+        for band in ("gp", "rp", "ip", "zs")
+    }
+    record = dict(version=version, target=target, test_run=False, bands=bands)
+    (rdir / "band_outcomes.json").write_text(json.dumps(record))
+
+
+class TestPartialRun:
+    """A run that reduced some bands finishes as done with a warning naming the
+    failed bands, read from prose2's band_outcomes.json (#452)."""
+
+    WARNING = f"3 of 4 bands reduced. zs: {ZS_REASON}"
+
+    _clear_jobs = staticmethod(TestFinalizeGrace._clear_jobs)
+    _sync = TestReducedWithoutGaia._sync
+
+    def _finished_job(self, monkeypatch, tmp_path, log_text=PARTIAL_LINE, **record):
+        log = TestReducedWithoutGaia._finished_job(self, monkeypatch, tmp_path, log_text)
+        phot._JOBS[phot.job_key(INST, DATE, TARGET)].proc._rc = 3
+        if record.pop("write", True):
+            _write_band_outcomes(log.parent, **record)
+
+    def _lost_parent_row(self, monkeypatch, tmp_path, log_text=PARTIAL_LINE):
+        self._clear_jobs()
+        rdir = tmp_path / INST / DATE
+        rdir.mkdir(parents=True)
+        phot._run_log_path(rdir, INST, DATE, TARGET).write_text(log_text)
+        monkeypatch.setattr(phot, "results_dir", lambda inst, date: rdir)
+        monkeypatch.setattr(phot, "_detect_process_running", lambda rdir: False)
+        row = dict(
+            key=f"photometry:{INST}/{DATE}/{TARGET}", type="photometry", inst=INST,
+            date=DATE, target=TARGET, state="running", returncode=None, elapsed=10,
+            started_at=1.0, error_desc="", run_type="full", params="",
+        )
+        return rdir, row
+
+    def test_partial_run_is_saved_as_done_with_the_failed_band(self, monkeypatch, tmp_path):
+        self._finished_job(monkeypatch, tmp_path)
+        try:
+            saves = self._sync(monkeypatch)
+            assert (saves[-1]["state"], saves[-1]["returncode"]) == ("done", 3)
+            assert saves[-1]["error_desc"] == self.WARNING
+        finally:
+            self._clear_jobs()
+
+    def test_status_reports_the_failed_band_as_a_warning(self, monkeypatch, tmp_path):
+        self._finished_job(monkeypatch, tmp_path)
+        try:
+            s = phot.job_status(INST, DATE, TARGET)
+            assert s["state"] == "done"
+            assert s["warnings"] == [self.WARNING]
+            assert s["error_desc"] == ""
+        finally:
+            self._clear_jobs()
+
+    def test_run_with_no_usable_band_stays_an_error(self, monkeypatch, tmp_path):
+        self._finished_job(monkeypatch, tmp_path, failed=("gp", "rp", "ip", "zs"))
+        try:
+            saves = self._sync(monkeypatch)
+            assert saves[-1]["state"] == "error"
+            assert "PARTIAL FAILURE" in saves[-1]["error_desc"]
+        finally:
+            self._clear_jobs()
+
+    @pytest.mark.parametrize("record", [dict(write=False), dict(target="Other"), dict(version=2)])
+    def test_partial_log_without_a_matching_record_stays_an_error(self, monkeypatch, tmp_path, record):
+        # No record (older prose2), another target's record in a shared legacy
+        # directory, or a record format this code does not know.
+        self._finished_job(monkeypatch, tmp_path, **record)
+        try:
+            assert phot.job_status(INST, DATE, TARGET)["state"] == "error"
+            assert self._sync(monkeypatch)[-1]["state"] == "error"
+        finally:
+            self._clear_jobs()
+
+    def test_record_is_ignored_when_the_log_reports_no_partial_failure(self, monkeypatch, tmp_path):
+        # A crashed run also leaves a record with failed bands, but logs no result line.
+        self._finished_job(monkeypatch, tmp_path, "Traceback (most recent call last):\n")
+        phot._JOBS[phot.job_key(INST, DATE, TARGET)].proc._rc = 1
+        try:
+            assert self._sync(monkeypatch)[-1]["state"] == "error"
+        finally:
+            self._clear_jobs()
+
+    def test_partial_run_without_gaia_keeps_both_warnings(self, monkeypatch, tmp_path):
+        self._finished_job(monkeypatch, tmp_path, NO_GAIA_LINE + PARTIAL_LINE)
+        try:
+            saves = self._sync(monkeypatch)
+            assert saves[-1]["error_desc"] == f"{self.WARNING}. {phot.NO_GAIA_WARNING}"
+        finally:
+            self._clear_jobs()
+
+    def _record_read_once(self, monkeypatch):
+        # The record is there for the first read and gone for any later one.
+        answers = iter([self.WARNING])
+        monkeypatch.setattr(phot, "_partial_warning", lambda *a: next(answers, ""))
+
+    def test_saved_row_uses_the_read_that_decided_the_state(self, monkeypatch, tmp_path):
+        self._finished_job(monkeypatch, tmp_path, NO_GAIA_LINE + PARTIAL_LINE)
+        self._record_read_once(monkeypatch)
+        try:
+            saves = self._sync(monkeypatch)
+            assert saves[-1]["state"] == "done"
+            assert saves[-1]["error_desc"] == f"{self.WARNING}. {phot.NO_GAIA_WARNING}"
+        finally:
+            self._clear_jobs()
+
+    def test_status_uses_the_read_that_decided_the_state(self, monkeypatch, tmp_path):
+        self._finished_job(monkeypatch, tmp_path)
+        self._record_read_once(monkeypatch)
+        try:
+            for _poll in range(2):
+                s = phot.job_status(INST, DATE, TARGET)
+                assert (s["state"], s["returncode"]) == ("done", 3)
+                assert s["warnings"] == [self.WARNING]
+                assert s["error_desc"] == ""
+        finally:
+            self._clear_jobs()
+
+    def test_status_then_save_agree_when_the_record_is_gone(self, monkeypatch, tmp_path):
+        self._finished_job(monkeypatch, tmp_path)
+        self._record_read_once(monkeypatch)
+        try:
+            assert phot.job_status(INST, DATE, TARGET)["warnings"] == [self.WARNING]
+            saves = self._sync(monkeypatch)
+            assert (saves[-1]["state"], saves[-1]["error_desc"]) == ("done", self.WARNING)
+        finally:
+            self._clear_jobs()
+
+    def test_finished_error_job_is_not_read_again(self, monkeypatch, tmp_path):
+        self._finished_job(monkeypatch, tmp_path, write=False)
+        reads = []
+        monkeypatch.setattr(phot, "_partial_warning", lambda *a: reads.append(a) or "")
+        try:
+            for _poll in range(3):
+                assert phot.job_status(INST, DATE, TARGET)["state"] == "error"
+            assert len(reads) == 1
+        finally:
+            self._clear_jobs()
+
+    def test_lost_parent_record_lost_after_the_decision_keeps_both_warnings(self, monkeypatch, tmp_path):
+        _rdir, row = self._lost_parent_row(monkeypatch, tmp_path, NO_GAIA_LINE + PARTIAL_LINE)
+        self._record_read_once(monkeypatch)
+        saves = self._sync(monkeypatch, [row])
+        assert saves[-1]["state"] == "done"
+        assert saves[-1]["error_desc"] == f"{self.WARNING}. {phot.NO_GAIA_WARNING}"
+
+    def test_lost_parent_partial_run_is_done_with_the_warning(self, monkeypatch, tmp_path):
+        rdir, row = self._lost_parent_row(monkeypatch, tmp_path)
+        _write_band_outcomes(rdir)
+        saves = self._sync(monkeypatch, [row])
+        assert (saves[-1]["state"], saves[-1]["returncode"]) == ("done", 3)
+        assert saves[-1]["error_desc"] == self.WARNING
+
+    def test_lost_parent_partial_run_without_a_record_is_not_done(self, monkeypatch, tmp_path):
+        _rdir, row = self._lost_parent_row(monkeypatch, tmp_path)
+        saves = self._sync(monkeypatch, [row])
+        assert all(s["state"] != "done" for s in saves)
 
 
 # ── routes (FastAPI TestClient) ──────────────────────────────────────────────
@@ -2774,6 +2958,79 @@ class TestRoutes:
         q = seen_queries[0]
         assert "toi = '5012.01'" in q
         assert "245728942" not in q
+
+    @pytest.mark.parametrize(("target", "planet", "expected"), [
+        ("V1298Tau", "", "b"), ("v1298 tau", "d", "d"),
+        ("V1298Taud", "", "d"), ("V1298 Tau", "e", None),
+        ("V1298 Tau d", "b", None),
+    ])
+    def test_transit_fit_archive_resolves_catalog_spelling_and_letter(
+        self, client, monkeypatch, mocker, tmp_path, target, planet, expected,
+    ):
+        from urllib.parse import parse_qs, urlsplit
+        import httpx
+        from muscat_db import web
+
+        rows = [{"pl_name": f"V1298 Tau {letter}", "hostname": "V1298 Tau",
+                 "pl_orbper": period} for letter, period in [("d", 12), ("b", 24)]]
+        from muscat_db import catalog as archive_catalog
+
+        path = tmp_path / "nexsci_pscomppars.csv"
+        path.write_text("pl_name,hostname\nV1298 Tau d,V1298 Tau\nV1298 Tau b,V1298 Tau\n")
+        monkeypatch.setattr(archive_catalog, "_NEXSCI_CATALOG_PATH", path)
+        monkeypatch.setattr(archive_catalog, "_nexsci_cache", {})
+
+        async def archive(url, **kwargs):
+            query = parse_qs(urlsplit(url).query)["query"][0]
+            # The archive compares the literal spelling, including spaces and case.
+            matches = [r for r in rows if f"hostname = '{r['hostname']}'" in query
+                       or f"pl_name = '{r['pl_name']}'" in query]
+            return httpx.Response(200, json=matches)
+
+        mocker.patch.object(web, "_async_get", side_effect=archive)
+        result = client.get("/api/transit-fit/query-archive",
+                            params={"target": target, "planet": planet}).json()
+        assert result["ok"] == bool(expected)
+        if expected:
+            assert result["pl_name"] == f"V1298 Tau {expected}"
+            assert result["params"]["period"] == {"b": 24, "d": 12}[expected]
+
+    def test_transit_fit_archive_local_host_prefers_lowest_planet(self, client, monkeypatch, tmp_path):
+        from muscat_db import web
+
+        data = tmp_path / "data"
+        data.mkdir(exist_ok=True)
+        (data / "nexsci_ps.csv").write_text(
+            "pl_name,pl_letter,hostname,hd_name,hip_name,tic_id,gaia_id,gaia_dr3_id,default_flag,pl_orbper\n"
+            "V1298 Tau d,d,V1298 Tau,,,,,,1,12\n"
+            "V1298 Tau b,b,V1298 Tau,,,,,,0,23\n"
+            "V1298 Tau b,b,V1298 Tau,,,,,,1,24\n"
+        )
+        monkeypatch.setattr(web, "HERE", tmp_path / "src" / "muscat_db")
+        result = client.get("/api/transit-fit/query-archive", params={"target": "v1298tau"}).json()
+        assert result["pl_name"] == "V1298 Tau b"
+        assert result["params"]["period"] == 24
+
+    def test_transit_fit_archive_card_selects_toi_candidate(self, client, multiplanet_toi_csv):
+        response = client.get("/api/transit-fit/query-archive",
+                              params={"target": "TOI-1404", "source": "toi", "planet": "c"})
+        assert response.json()["pl_name"] == "TOI-1404.02"
+
+    def test_transit_fit_archive_card_indexes_previous_fit_in_timer_order(self, client, monkeypatch, tmp_path):
+        from types import SimpleNamespace
+        from muscat_db import transit_fit as fit
+
+        monkeypatch.setattr(fit, "list_fit_runs", lambda *args: [SimpleNamespace(run_id="r1")])
+        monkeypatch.setattr(fit, "fit_output_dir", lambda *args: tmp_path)
+        (tmp_path / "fit.yaml").write_text("planets: db\n")
+        (tmp_path / "sys.yaml").write_text("planets:\n  b: {period: [24, 0.1]}\n  d: {period: [12, 0.1]}\n")
+        (tmp_path / "out").mkdir(exist_ok=True)
+        (tmp_path / "out/summary.csv").write_text("parameter,mean,sd\nror[0],0.1,0.01\nror[1],0.2,0.02\n")
+        result = client.get("/api/transit-fit/query-archive", params={
+            "target": "V1298Tau", "source": "previous", "inst": "muscat3", "date": "261001", "planet": "b",
+        }).json()
+        assert result["params"]["period"] == 24
+        assert result["params"]["ror"] == 0.2
 
     def test_transit_fit_query_archive_hip_target(self, client, mocker):
         import httpx

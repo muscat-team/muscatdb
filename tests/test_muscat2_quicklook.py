@@ -109,13 +109,11 @@ def test_obs_page_links_to_the_dashboard(mock_db, monkeypatch, tmp_path):
     assert 'href="/lc-monitor/"' in client.get("/obs").text
 
 
-def test_lc_monitor_dead_link_redirects_to_quicklook():
-    """The synced index.html's "Quicklook" link points at lc_monitor, which
-    has never existed in the synced tree (a pre-existing typo); the real
-    content lives at quicklook/. This route is registered unconditionally, so
-    it redirects the same way regardless of whether the dashboard itself is
-    mounted on this host."""
-    resp = TestClient(app).get("/lc-monitor/lc_monitor", follow_redirects=False)
+def test_muscat2_dead_quicklook_link_redirects_to_quicklook():
+    """The synced muscat2/index.html links to lc_monitor, which does not exist
+    in the synced tree; the content lives at quicklook/ beside it. The route is
+    registered whether or not the dashboard exists on this host."""
+    resp = TestClient(app).get("/lc-monitor/muscat2/lc_monitor", follow_redirects=False)
 
-    assert resp.status_code in (301, 302, 303, 307, 308)
-    assert resp.headers["location"] == "/lc-monitor/quicklook/"
+    assert resp.status_code == 307
+    assert resp.headers["location"] == "/lc-monitor/muscat2/quicklook/"

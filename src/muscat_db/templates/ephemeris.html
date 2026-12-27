@@ -4639,10 +4639,12 @@
     const ini = document.getElementById('opt-ini_content').value;
     const walkers = parseInt(document.getElementById('opt-walkers').value) || 100;
     const steps = parseInt(document.getElementById('opt-steps').value) || 2000;
-    const burn = parseInt(document.getElementById('opt-burn').value) || 1000;
+    const burnInput = parseInt(document.getElementById('opt-burn').value);
+    const burn = Number.isNaN(burnInput) ? 1000 : burnInput;
     const thin = parseInt(document.getElementById('opt-thin').value) || 10;
     const nproc = parseInt(document.getElementById('opt-nproc').value) || 10;
-    const seed = parseInt(document.getElementById('opt-seed').value) || 42;
+    const seedInput = parseInt(document.getElementById('opt-seed').value);
+    const seed = Number.isNaN(seedInput) ? 42 : seedInput;
     const mstar = parseFloat(document.getElementById('opt-mstar').value) || 1.0;
     const non_transiting_outer = document.getElementById('opt-non_transiting_outer').checked;
     const phase_offsets = document.getElementById('opt-phase_offsets').checked;

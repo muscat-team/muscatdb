@@ -187,6 +187,7 @@ class CommandResponse(ResponseModel):
 
 
 class JobStatus(ResponseModel):
+    band_outcomes: dict[str, dict] | None = None
     state: Literal["none", "pending", "running", "cancelling", "finalizing", "done", "error", "cancelled"]
     log: str
     returncode: int | None
