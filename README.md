@@ -35,9 +35,10 @@ before weighting comparison stars. It also keeps aligned frames that a spurious
 detection used to discard, finishes reductions when SIMBAD is unavailable, and
 subtracts unmatched darks correctly without a master bias. Photometry retains
 per-frame saturation screening, exposure-midpoint timestamps, and
-comparison-star selection controls in the **Precision** section. A band whose target cannot be located, either as a
-detected source or at a trusted on-detector position, fails and produces a
-numbered reference chart for selecting the target with `--tID`. See
+comparison-star selection controls in the **Precision** section. A band whose
+target cannot be located, either as a detected source or at a trusted
+on-detector position, fails and produces a numbered reference chart for
+selecting the target with `--tID`. See
 [target identification](docs/science.md#target-identification) before relying
 on a target that was not detected.
 Existing reductions and transit fits keep their original results; rerun them
@@ -45,8 +46,9 @@ under a new run name to obtain the corrections while preserving the comparison.
 NPZ formats and existing command options remain compatible. Light-curve CSVs
 no longer include `GJD_UTC` or `PeakRadius(pix)`; neither column was ever
 passed to timer. The new `--workers`, `--chunksize`, and `--plots` options
-retain prose2's defaults in the web interface. See [the engine deployment procedure](notes/DEPLOYMENT.md)
-for coordinated web/worker activation and rollback.
+retain prose2's defaults in the web interface. See
+[the engine deployment procedure](notes/DEPLOYMENT.md) for coordinated
+web/worker activation and rollback.
 
 | Stage | Engine | Sampler | Outputs |
 |---|---|---|---|
