@@ -1210,6 +1210,22 @@ recorded SHA-256 values (`muscat_db/prose_config.py` and `engines.toml`) togethe
 Never regenerate the production snapshot automatically at launch or by following
 live symlinks.
 
+### Prose2 3.11.1 candidate (2026-12-28)
+
+The candidate environment `prose-prod-3.11.1` was provisioned and verified on
+ut2 from the owner tag `v3.11.1` and commit
+`2ccab8fe35841a3e3766cabe13593022e6f093aa`. It loaded the frozen configuration
+read-only with 102 telescope aliases and passed `pip check`. Compared with the
+3.10.0 record, the explicit conda packages are identical and the pip freeze
+differs only in the prose commit. prose2's telescope files and configuration
+loader are unchanged since 3.10.0, so the snapshot differs only in its engine
+commit and version. The configuration SHA-256 is
+`cd197ae2e42606dccd75ee8c0333da51e559798cd0ef7b7fc414fe34c4fc6c86`.
+Keep `prose-prod-3.10.0` for rollback.
+
+Light-curve CSVs from 3.11 omit `GJD_UTC` and `PeakRadius(pix)`
+(jpdeleon/prose2#137); `transit_fit.py` never passed either to timer.
+
 ### Prose2 3.10.0 production rollout (2026-12-04)
 
 Release `ddb31c3` activated `prose-prod-3.10.0` on the production web host
