@@ -13,6 +13,8 @@ def outage(monkeypatch):
     exofop._exofop_cache.clear()
     monkeypatch.setattr(exposure, '_query_sesame_coords', Mock(side_effect=RuntimeError('CDS down')))
     monkeypatch.setattr(exposure, '_query_vizier_catalog', Mock(side_effect=RuntimeError('CDS down')))
+    # The target is in the real NASA catalog, which a checkout may or may not have.
+    monkeypatch.setattr(exofop.catalog, '_query_target_coordinates', lambda name: None)
     get = Mock(return_value=Mock(json=lambda: {
         'basic_info': {'tic_id': '166527623'},
         'coordinates': {'ra': '207.526', 'dec': '-40.835896'},
