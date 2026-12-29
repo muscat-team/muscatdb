@@ -1120,7 +1120,7 @@ The current pins are:
 
 | Engine | Repository | Commit | Candidate environment |
 |---|---|---|---|
-| prose2 | `jpdeleon/prose2` | `d1ee10bc58de2d14d0812c350d9ee421f8565b9c` (v3.10.0) | `prose-prod-3.10.0` |
+| prose2 | `jpdeleon/prose2` | `ab3d3f53f22d8e0b658c0e20ef3ab11164b3a812` (v3.12.0) | `prose-prod-3.12.0` |
 | timer | `john-livingston/timer` | `b8428258c9b62266532173af4abd7fbafee6dcef` | `timer-prod-b8428258` |
 | harmonic | `john-livingston/harmonic` | `a32fb8e32ca776e0e6e7dc92ad4232cef1f12194` | `harmonic-prod-a32fb8e3` |
 
@@ -1209,6 +1209,27 @@ the candidate's scientific settings, then update the packaged YAML and both
 recorded SHA-256 values (`muscat_db/prose_config.py` and `engines.toml`) together.
 Never regenerate the production snapshot automatically at launch or by following
 live symlinks.
+
+### Prose2 3.12.0 candidate (2026-12-30)
+
+The candidate environment `prose-prod-3.12.0` was provisioned and verified on
+ut2 from the owner tag `v3.12.0` and commit
+`ab3d3f53f22d8e0b658c0e20ef3ab11164b3a812`. It loaded the frozen configuration
+read-only with 102 telescope aliases and passed `pip check`. Compared with the
+3.10.0 record, the explicit conda packages are identical and the pip freeze
+differs only in the prose commit. prose2's telescope files and configuration
+loader are unchanged since 3.10.0, so the snapshot differs only in its engine
+commit and version. The configuration SHA-256 is
+`83da53c924e3dcf45ccc95058780d442f4aca9ba31832e27ff744a0583343a62`.
+Keep `prose-prod-3.10.0` for rollback.
+
+3.12.0 was chosen over 3.11.1 because it includes the aperture fix for nights
+with a focus change (jpdeleon/prose2#162), so such nights need only one rerun.
+`prose-prod-3.11.1` was provisioned on 2026-12-28 for the superseded pin and is
+not used.
+
+Light-curve CSVs from 3.11 on omit `GJD_UTC` and `PeakRadius(pix)`
+(jpdeleon/prose2#137); `transit_fit.py` never passed either to timer.
 
 ### Prose2 3.10.0 production rollout (2026-12-04)
 

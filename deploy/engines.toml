@@ -4,12 +4,12 @@
 [engines.prose]
 repository = "https://github.com/jpdeleon/prose2"
 # Name prose environments prose-prod-<release version>, including the patch number.
-commit = "d1ee10bc58de2d14d0812c350d9ee421f8565b9c"
-environment = "prose-prod-3.10.0"
+commit = "ab3d3f53f22d8e0b658c0e20ef3ab11164b3a812"
+environment = "prose-prod-3.12.0"
 source_environment = "prose"
 module = "prose"
 # Frozen instrument definitions include the MuSCAT3/4 camera-ID aliases.
-frozen_config_sha256 = "8d37fd24fcf8ef4aa98d524ffe83029a2c77a35b3f155f428ecb121957aded6d"
+frozen_config_sha256 = "83da53c924e3dcf45ccc95058780d442f4aca9ba31832e27ff744a0583343a62"
 # The working editable metadata predates prose2's matplotlib<3.9 requirement.
 # Pin the newest compatible 3.8 release rather than bypassing pip check.
 [engines.prose.dependency_overrides]
