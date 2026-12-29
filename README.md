@@ -28,10 +28,12 @@ commits installed in separate environments, selected by `deploy/engines.toml`
 and `deploy/workers.toml`. muscat-db stores their inputs, launches them as
 background jobs, and renders their outputs; the science lives in the packages.
 
-The photometry pin is prose2 3.11.1, installed in `prose-prod-3.11.1`.
-This release sizes apertures and sky annuli from each band's PSF, reads Gaia
-DR4, fixes each source's centroid method across the night, and caps outliers
-before weighting comparison stars. It also keeps aligned frames that a spurious
+The photometry pin is prose2 3.12.0, installed in `prose-prod-3.12.0`.
+Since 3.10.0, prose2 sizes apertures and sky annuli from each band's PSF and
+keeps them from losing light when the focus changes during a night. It reads
+Gaia DR4, fixes each source's centroid method across the night, caps outliers
+before weighting comparison stars and never uses a comparison star that is at
+zero flux on most exposures. It also keeps aligned frames that a spurious
 detection used to discard, finishes reductions when SIMBAD is unavailable, and
 subtracts unmatched darks correctly without a master bias. Photometry retains
 per-frame saturation screening, exposure-midpoint timestamps, and
