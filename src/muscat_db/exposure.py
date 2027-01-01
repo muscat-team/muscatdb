@@ -128,13 +128,12 @@ _GRIZ_CATALOGS = (
 # Progressively widen the cone search until a match is found.
 _LOOKUP_RADII_ARCSEC = (3.0, 5.0, 10.0)
 
-# VizieR at CDS, then its copy at Harvard for when CDS fails. The first timeout
-# is short so that a CDS server that hangs leaves Harvard about half of the
-# "measured" stage above.
+# VizieR at CDS, then its copy at Harvard for when CDS fails. The CDS timeout is
+# short so that a server that hangs leaves Harvard most of the "measured" stage
+# above.
 VIZIER_SERVERS = ("vizier.cds.unistra.fr", "vizier.cfa.harvard.edu")
-_VIZIER_CDS_TIMEOUT_S = 7.0
+_VIZIER_CDS_TIMEOUT_S = 5.0
 _VIZIER_TIMEOUT_S = 60.0
-_VIZIER_RETRIES = 3
 _VIZIER_BACKOFF_SEC = 1.0
 
 # Telescope reference values used to scale the MuSCAT3 calibration and set
@@ -573,32 +572,48 @@ def _clean_mag(val) -> float | None:
     return fval
 
 
-def _query_vizier_catalog(coord, catalog: str, columns: list[str], radius_arcsec: float):
-    """Query a single Vizier catalog, at CDS and then at Harvard.
+def _query_vizier_catalog(coord, catalog: str, columns: list[str], radius_arcsec: float,
+                          servers: list[str]):
+    """Query a single Vizier catalog at the first of *servers* that answers.
 
-    CDS is asked once and Harvard up to twice. An answer without a match ends
-    the query: only a failed request moves on to the next attempt.
+    A server that fails is removed from *servers*, so a caller that passes the
+    same list again does not wait for it twice. The last one is kept and gets a
+    second try. An answer without a match ends the query.
 
     Returns the matched, distance-sorted table, or None if no rows or all
     attempts failed.
     """
-    cds, harvard = VIZIER_SERVERS
+    from muscat_db.fov import _vizier_server_error
+
+    attempts = len(servers) + 1
     last_exc: Exception | None = None
-    for attempt in range(_VIZIER_RETRIES):
-        if attempt > 1:  # the same server again
-            time.sleep(_VIZIER_BACKOFF_SEC)
+    for attempt in range(attempts):
+        server = servers[0]
         try:
             # One instance per request: the shared one is not safe to
             # reconfigure while other threads query with it.
             vizier = _Vizier(
-                vizier_server=harvard if attempt else cds, columns=columns, row_limit=-1,
-                timeout=_VIZIER_TIMEOUT_S if attempt else _VIZIER_CDS_TIMEOUT_S,
+                vizier_server=server, columns=columns, row_limit=-1,
+                timeout=_VIZIER_CDS_TIMEOUT_S if server == VIZIER_SERVERS[0] else _VIZIER_TIMEOUT_S,
             )
-            result = vizier.query_region(
-                coord, radius=radius_arcsec * u.arcsec, catalog=catalog
+            # astroquery keeps answers on disk, error pages with status 200
+            # included, so only the first attempt may use that cache.
+            response = vizier.query_region_async(
+                coord, radius=radius_arcsec * u.arcsec, catalog=catalog, cache=attempt == 0
             )
+            # astroquery parses a failed answer to an empty result, which would
+            # pass for "no match".
+            response.raise_for_status()
+            error = _vizier_server_error(response.text)
+            if error or not response.text.startswith("<?xml"):
+                raise RuntimeError(error or "VizieR did not return a VOTable")
+            result = vizier._parse_result(response)
         except Exception as exc:  # network/server error → next attempt
             last_exc = exc
+            if len(servers) > 1:
+                servers.pop(0)
+            elif attempt < attempts - 1:
+                time.sleep(_VIZIER_BACKOFF_SEC)
             continue
         if not result or catalog not in [r.meta.get("name") for r in result]:
             return None
@@ -607,7 +622,7 @@ def _query_vizier_catalog(coord, catalog: str, columns: list[str], radius_arcsec
             cat.sort("_r")
         return cat if len(cat) else None
     logger.warning("Vizier query for %s failed after %d attempts: %s",
-                   catalog, _VIZIER_RETRIES, last_exc)
+                   catalog, attempts, last_exc)
     return None
 
 
@@ -682,6 +697,7 @@ def lookup_magnitudes(
 
     radii = (radius_arcsec,) if radius_arcsec is not None else _LOOKUP_RADII_ARCSEC
 
+    servers = list(VIZIER_SERVERS)  # a failed one is dropped for this lookup
     for entry in _GRIZ_CATALOGS:
         dec_lo, dec_hi = entry["dec_range"]
         if not (dec_lo <= dec <= dec_hi):
@@ -693,7 +709,7 @@ def lookup_magnitudes(
             # calibration workers. Per-request executors can therefore never
             # multiply outbound catalog concurrency beyond this ceiling.
             with _CATALOG_CALL_SLOTS:
-                cat = _query_vizier_catalog(coord, entry["name"], columns, radius)
+                cat = _query_vizier_catalog(coord, entry["name"], columns, radius, servers)
             if cat is None:
                 continue
             mags = _extract_mags(cat, col_map)

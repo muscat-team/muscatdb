@@ -338,19 +338,22 @@ def test_exofop_failure_cache_expires_after_30_seconds(outage, failure):
 
 class _FakeVizier:
     """Stands in for ``astroquery.vizier.Vizier``; ``answers`` maps a server to
-    a result or an exception."""
+    a result, an exception, or a function of the search radius that returns one."""
 
     def __init__(self, answers):
-        self.answers, self.asked = answers, []
+        self.answers, self.asked, self.cached = answers, [], []
 
     def __call__(self, *, vizier_server, columns, row_limit, timeout):
-        def query_region(coord, radius, catalog):
+        def query_region_async(coord, radius, catalog, cache):
             self.asked.append((vizier_server, timeout))
+            self.cached.append(cache)
             answer = self.answers[vizier_server]
+            if callable(answer):
+                answer = answer(radius.to_value('arcsec'))
             if isinstance(answer, Exception):
                 raise answer
-            return answer
-        return Mock(query_region=query_region)
+            return Mock(text='<?xml version="1.0"?><VOTABLE/>', result=answer)
+        return Mock(query_region_async=query_region_async, _parse_result=lambda response: response.result)
 
 
 CDS, HARVARD = 'vizier.cds.unistra.fr', 'vizier.cfa.harvard.edu'
@@ -388,6 +391,57 @@ def test_a_hung_cds_leaves_time_for_harvard_in_the_measured_stage(monkeypatch, p
     assert fake.asked[0][1] <= exposure._LOOKUP_STAGE_CAP_S['measured'] / 2
 
 
+_PS1_VOTABLE = """<?xml version="1.0" encoding="UTF-8"?>
+<VOTABLE version="1.4" xmlns="http://www.ivoa.net/xml/VOTable/v1.3">
+<INFO name="QUERY_STATUS" value="OK"/>
+<RESOURCE ID="yCat_2349" name="II/349"><TABLE ID="II_349_ps1" name="II/349/ps1">
+<FIELD name="_r" datatype="double" unit="arcsec"/><FIELD name="gmag" datatype="float"/>
+<FIELD name="rmag" datatype="float"/><FIELD name="imag" datatype="float"/><FIELD name="zmag" datatype="float"/>
+<DATA><TABLEDATA><TR><TD>0.1</TD><TD>11.5</TD><TD>10.5</TD><TD>10.25</TD><TD>10.0</TD></TR></TABLEDATA></DATA>
+</TABLE></RESOURCE></VOTABLE>"""
+_ERROR_VOTABLE = """<?xml version="1.0" encoding="UTF-8"?>
+<VOTABLE version="1.4"><INFO name="Error" value="The database is not currently reachable."/>
+<INFO name="QUERY_STATUS" value="ERROR"/></VOTABLE>"""
+
+
+@pytest.mark.parametrize('status, page', [
+    (404, '<!doctype html><title>Page unavailable</title>'), (503, ''), (200, _ERROR_VOTABLE),
+    (200, '<!doctype html><title>Maintenance</title>'),
+    (502, '<?xml version="1.0"?><VOTABLE/>'),
+])
+def test_real_astroquery_moves_on_from_a_failed_cds_answer(monkeypatch, status, page):
+    """Only the HTTP request is faked: astroquery does not raise for every
+    failed answer, which a mocked client would hide."""
+    import requests
+    from astroquery.query import BaseQuery
+
+    asked = []
+
+    def request(self, method, url, **kwargs):
+        asked.append(url.split('/')[2])
+        response = requests.Response()
+        response.url, response.encoding = url, 'utf-8'
+        response.status_code, body = (status, page) if asked[-1] == CDS else (200, _PS1_VOTABLE)
+        response._content = body.encode()
+        return response
+
+    monkeypatch.setattr(BaseQuery, '_request', request)
+    monkeypatch.setattr(exposure.time, 'sleep', lambda s: None)
+    assert exposure.lookup_magnitudes(61.3316, 20.1572) == {'gp': 11.5, 'rp': 10.5, 'ip': 10.25, 'zs': 10.0}
+    assert asked == [CDS, HARVARD]
+
+
+def test_wider_cones_stay_at_harvard_once_cds_fails(monkeypatch, ps1_match):
+    # A CDS that hangs costs its timeout only once, or the wider cones would
+    # run past the time allowed for measured magnitudes.
+    fake = _servers(monkeypatch, RuntimeError('timed out'), lambda radius: ps1_match if radius > 4 else [])
+    assert exposure.lookup_magnitudes(61.3316, 20.1572)['gp'] == 11.1
+    assert [server for server, _ in fake.asked] == [CDS, HARVARD, HARVARD]
+    # The next lookup asks CDS again.
+    exposure.lookup_magnitudes(61.3316, 20.1572)
+    assert [server for server, _ in fake.asked][3] == CDS
+
+
 def test_harvard_is_not_asked_when_cds_answers(monkeypatch, ps1_match):
     fake = _servers(monkeypatch, ps1_match, RuntimeError('must not be asked'))
     assert exposure.lookup_magnitudes(61.3316, 20.1572)
@@ -399,8 +453,9 @@ def test_harvard_is_not_asked_when_cds_answers(monkeypatch, ps1_match):
 
 def test_both_vizier_servers_down_gives_up(monkeypatch):
     fake = _servers(monkeypatch, RuntimeError('down'), RuntimeError('down'))
-    assert exposure._query_vizier_catalog(None, 'II/349/ps1', ['gmag'], 3.0) is None
+    assert exposure._query_vizier_catalog(None, 'II/349/ps1', ['gmag'], 3.0, [CDS, HARVARD]) is None
     assert [server for server, _ in fake.asked] == [CDS, HARVARD, HARVARD]
+    assert fake.cached == [True, False, False]  # a retry must not replay a stored error page
 
 
 # --- names in the local catalogs ---------------------------------------------
