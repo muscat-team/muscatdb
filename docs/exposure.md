@@ -1,7 +1,8 @@
 # Exposure magnitude lookup
 
 The exposure page prefers measured Pan-STARRS DR1 / SkyMapper DR2 magnitudes,
-from VizieR at CDS or, when CDS fails, from its copy at Harvard. The target's
+from VizieR at CDS. When CDS fails, Pan-STARRS comes from its archive at MAST and
+SkyMapper from the VizieR copy at Harvard. The target's
 position comes from the local NASA/TOI catalogs, or from Sesame when they do not
 list it. If Sesame cannot resolve the name, or those catalogs provide no magnitudes,
 it asks ExoFOP for the target's coordinates and TIC ID, then queries that exact

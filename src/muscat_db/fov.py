@@ -40,12 +40,17 @@ from pathlib import Path
 import numpy as np
 
 from muscat_db.cache import LRUCache
-from muscat_db.exposure import VIZIER_SERVERS
+from muscat_db.exposure import CDS_VIZIER, HARVARD_VIZIER, VIZIER_MAX_REDIRECTS
 
 logger = logging.getLogger(__name__)
 
 # Per-service network inactivity timeout; ESA is followed by VizieR on failure.
 _GAIA_TIMEOUT_S = 5.0
+# VizieR copies that hold Gaia DR3, with their timeouts. The South African one
+# (IDIA) is complete but takes about 15 s.
+_GAIA_VIZIER_SERVERS = (
+    (CDS_VIZIER, _GAIA_TIMEOUT_S), (HARVARD_VIZIER, _GAIA_TIMEOUT_S), ("vizier.idia.ac.za", 25.0),
+)
 
 # Repo root: .../muscat-db (src/muscat_db/fov.py -> parents[2]).
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -586,7 +591,7 @@ def _query_gaia_esa(
 
 def _query_gaia_vizier(
     ra: float, dec: float, radius_arcsec: float, min_mag: float, max_mag: float,
-    server: str = VIZIER_SERVERS[0],
+    server: str = CDS_VIZIER, timeout: float = _GAIA_TIMEOUT_S,
 ) -> StarField:
     """Cone-search Gaia DR3 at the VizieR *server* (catalog I/355/gaiadr3)."""
     empty = StarField(
@@ -607,9 +612,10 @@ def _query_gaia_vizier(
             columns=["RA_ICRS", "DE_ICRS", "Gmag", "BP-RP", "pmRA", "pmDE", "_r"],
             column_filters={"Gmag": gmag_filter},
             row_limit=-1,
-            timeout=_GAIA_TIMEOUT_S,
+            timeout=timeout,
             vizier_server=server,
         )
+        viz._session.max_redirects = VIZIER_MAX_REDIRECTS
         response = viz.query_region_async(
             coord, radius=radius_arcsec * u.arcsec, catalog="I/355/gaiadr3"
         )
@@ -661,7 +667,7 @@ def query_gaia_field(
 
     Tries the official ESA archive first (authoritative, but a TAP round
     trip can take several seconds); falls back to VizieR (I/355/gaiadr3) at
-    CDS and then at Harvard if the ESA archive is unavailable. Returns a
+    CDS, Harvard and then South Africa if the ESA archive is unavailable. Returns a
     :class:`StarField`; on failure the arrays are empty and ``error``
     explains why (callers should surface it rather than crash).
     """
@@ -676,8 +682,8 @@ def query_gaia_field(
         "Falling back to VizieR for (%.4f, %.4f) after ESA archive error: %s",
         ra, dec, esa_stars.error,
     )
-    for server in VIZIER_SERVERS:
-        vizier_stars = _query_gaia_vizier(ra, dec, radius_arcsec, min_mag, max_mag, server=server)
+    for server, timeout in _GAIA_VIZIER_SERVERS:
+        vizier_stars = _query_gaia_vizier(ra, dec, radius_arcsec, min_mag, max_mag, server=server, timeout=timeout)
         if vizier_stars.error is None:
             return vizier_stars
 
