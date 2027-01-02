@@ -179,8 +179,9 @@ eight seconds, the page displays “Sky view unavailable (CDS unreachable)”.
 Resolve and Run remain available, and results obtained before the viewer is
 ready are plotted when initialization completes within that window.
 
-Gaia cone searches use ESA's synchronous TAP endpoint, then VizieR on failure,
-with a five-second network inactivity timeout for each service. Successful
+Gaia cone searches use ESA's synchronous TAP endpoint, then VizieR at CDS, Harvard and
+South Africa (IDIA) on failure, with a five-second network inactivity timeout for
+each service except IDIA, which takes about 15 seconds and gets 25. Successful
 results retain the existing bounded memory and persistent disk cache keyed by
 cone and magnitude range; failures are not cached, allowing immediate retries.
 These are network inactivity timeouts, not a total optimization deadline.

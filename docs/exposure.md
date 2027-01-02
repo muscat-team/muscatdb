@@ -1,7 +1,10 @@
 # Exposure magnitude lookup
 
-The exposure page prefers measured Pan-STARRS DR1 / SkyMapper DR2 magnitudes.
-If Sesame cannot resolve the name, or those catalogs provide no magnitudes,
+The exposure page prefers measured Pan-STARRS DR1 / SkyMapper DR2 magnitudes,
+from VizieR at CDS. When CDS fails, Pan-STARRS comes from its archive at MAST and
+SkyMapper from the VizieR copy at Harvard. The target's
+position comes from the local NASA/TOI catalogs, or from Sesame when they do not
+list it. If Sesame cannot resolve the name, or those catalogs provide no magnitudes,
 it asks ExoFOP for the target's coordinates and TIC ID, then queries that exact
 ID at MAST. ExoFOP only covers TESS targets; other names still rely on Sesame.
 The existing name normalization and catalog lookup remain the first choice.

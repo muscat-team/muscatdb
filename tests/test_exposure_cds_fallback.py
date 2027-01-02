@@ -13,6 +13,8 @@ def outage(monkeypatch):
     exofop._exofop_cache.clear()
     monkeypatch.setattr(exposure, '_query_sesame_coords', Mock(side_effect=RuntimeError('CDS down')))
     monkeypatch.setattr(exposure, '_query_vizier_catalog', Mock(side_effect=RuntimeError('CDS down')))
+    # The target is in the real NASA catalog, which a checkout may or may not have.
+    monkeypatch.setattr(exofop.catalog, '_query_target_coordinates', lambda name: None)
     get = Mock(return_value=Mock(json=lambda: {
         'basic_info': {'tic_id': '166527623'},
         'coordinates': {'ra': '207.526', 'dec': '-40.835896'},
@@ -330,3 +332,153 @@ def test_exofop_failure_cache_expires_after_30_seconds(outage, failure):
     assert get.call_count == 2
     assert exofop.fetch_target_by_name('HIP 67522', _now=4630) == recovered
     assert get.call_count == 3
+
+
+# --- VizieR at CDS fails: MAST has Pan-STARRS, Harvard has SkyMapper ----------
+
+CDS, HARVARD = 'vizier.cds.unistra.fr', 'vizier.cfa.harvard.edu'
+MAST = 'catalogs.mast.stsci.edu'
+NORTH, SOUTH = (61.3316, 20.1572), (60.0, -40.0)
+_MAGS = {'gp': 11.5, 'rp': 10.5, 'ip': 10.25, 'zs': 10.0}
+
+
+def _votable(catalog, columns):
+    fields = ''.join(f'<FIELD name="{name}" datatype="double"/>' for name in ('_r', *columns))
+    cells = ''.join(f'<TD>{value}</TD>' for value in (0.1, 11.5, 10.5, 10.25, 10.0))
+    return f"""<?xml version="1.0" encoding="UTF-8"?>
+<VOTABLE version="1.4" xmlns="http://www.ivoa.net/xml/VOTable/v1.3"><INFO name="QUERY_STATUS" value="OK"/>
+<RESOURCE name="x"><TABLE name="{catalog}">{fields}<DATA><TABLEDATA><TR>{cells}</TR></TABLEDATA></DATA></TABLE></RESOURCE></VOTABLE>"""
+
+
+_PS1 = _votable('II/349/ps1', ('gmag', 'rmag', 'imag', 'zmag'))
+_SKYMAPPER = _votable('II/358/smss', ('gPSF', 'rPSF', 'iPSF', 'zPSF'))
+_NO_MATCH = '<?xml version="1.0"?><VOTABLE version="1.4"><INFO name="QUERY_STATUS" value="OK"/></VOTABLE>'
+_ERROR = ('<?xml version="1.0"?><VOTABLE version="1.4"><INFO name="Error" value="The database is not currently '
+          'reachable."/><INFO name="QUERY_STATUS" value="ERROR"/></VOTABLE>')
+
+
+@pytest.fixture
+def servers(monkeypatch):
+    """Real astroquery with only the HTTP requests faked: it does not raise for
+    every failed answer, which a mocked client would hide.
+
+    ``answers`` maps a server to ``(status, body)``, an exception, or a function
+    of MAST's search radius in arcsec that returns one. ``asked`` lists the servers.
+    """
+    import requests
+    from astroquery.query import BaseQuery
+
+    fake = Mock(answers={}, asked=[], timeouts=[], cached=[], params=[])
+
+    def answer(server, radius):
+        fake.asked.append(server)
+        result = fake.answers[server]
+        if callable(result):
+            result = result(radius)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    def vizier(self, method, url, data=None, timeout=None, cache=None, **kwargs):
+        fake.timeouts.append(timeout)
+        fake.cached.append(cache)
+        response = requests.Response()
+        response.url, response.encoding = url, 'utf-8'
+        response.status_code, body = answer(url.split('/')[2], None)
+        response._content = body.encode()
+        return response
+
+    def mast(url, params=None, **kwargs):
+        fake.params.append(params)
+        return Mock(json=lambda rows=answer(url.split('/')[2], params['radius'] * 3600): {'data': rows})
+
+    monkeypatch.setattr(BaseQuery, '_request', vizier)
+    monkeypatch.setattr(http_client, 'get_sync_client', lambda: Mock(get=mast))
+    monkeypatch.setattr(exposure.time, 'sleep', lambda s: None)
+    return fake
+
+
+def _mast_row(ra, dec, *mags):
+    return [ra, dec, *mags]
+
+
+_FAILED = [(404, '<!doctype html><title>Page unavailable</title>'), (502, _NO_MATCH), (200, _ERROR),
+           (200, '<!doctype html><title>Maintenance</title>'), RuntimeError('timed out')]
+
+
+@pytest.mark.parametrize('failed', _FAILED)
+def test_pan_starrs_comes_from_mast_when_cds_fails(servers, failed):
+    servers.answers = {CDS: failed, MAST: [_mast_row(*NORTH, 11.5, 10.5, 10.25, 10.0)]}
+    mags, source = exposure.lookup_magnitudes(*NORTH, return_source=True)
+    assert mags == _MAGS
+    assert 'Pan-STARRS DR1' in source
+    assert servers.asked == [CDS, MAST]
+
+
+@pytest.mark.parametrize('failed', _FAILED)
+def test_skymapper_comes_from_harvard_when_cds_fails(servers, failed):
+    servers.answers = {CDS: failed, HARVARD: (200, _SKYMAPPER)}
+    assert exposure.lookup_magnitudes(*SOUTH) == _MAGS
+    assert servers.asked == [CDS, HARVARD]
+
+
+def test_mast_sources_are_ranked_by_distance_and_missing_values_dropped(servers):
+    servers.answers = {CDS: RuntimeError('down'), MAST: [
+        _mast_row(NORTH[0], NORTH[1] + 2 / 3600, 15.0, 15.0, 15.0, 15.0),
+        _mast_row(*NORTH, 11.849900245666504, 10.5, 10.25, 10.0)]}
+    assert exposure.lookup_magnitudes(*NORTH) == {**_MAGS, 'gp': 11.8499}
+    servers.answers[MAST] = [_mast_row(*NORTH, -999.0, 10.5, 10.25, -999.0)]
+    assert exposure.lookup_magnitudes(*NORTH) == {'rp': 10.5, 'ip': 10.25}
+    assert servers.params[0]['nDetections.gt'] == 2
+
+
+def test_wider_cones_do_not_return_to_a_failed_cds(servers):
+    # A CDS that hangs costs its timeout only once, or the wider cones would
+    # run past the time allowed for measured magnitudes.
+    servers.answers = {CDS: RuntimeError('timed out'), MAST: lambda radius: [_mast_row(*NORTH, 11.5, 10.5, 10.25, 10.0)] if radius > 4 else []}
+    assert exposure.lookup_magnitudes(*NORTH) == _MAGS
+    assert servers.asked == [CDS, MAST, MAST]
+    assert servers.timeouts[0] <= exposure._LOOKUP_STAGE_CAP_S['measured'] / 2
+    exposure.lookup_magnitudes(*NORTH)
+    assert servers.asked[3] == CDS  # the next lookup asks CDS again
+
+
+def test_skymapper_skips_a_cds_that_failed_for_pan_starrs(servers):
+    servers.answers = {CDS: RuntimeError('down'), MAST: [], HARVARD: (200, _SKYMAPPER)}
+    assert exposure.lookup_magnitudes(60.0, -10.0) == _MAGS
+    assert servers.asked == [CDS, MAST, MAST, MAST, HARVARD]
+
+
+def test_only_cds_is_asked_when_it_answers(servers):
+    servers.answers = {CDS: (200, _PS1)}
+    assert exposure.lookup_magnitudes(*NORTH) == _MAGS
+    # An answer without a match is an answer: only the wider cones follow.
+    servers.answers[CDS] = (200, _NO_MATCH)
+    assert exposure.lookup_magnitudes(*NORTH) is None
+    assert servers.asked == [CDS] * 4
+
+
+def test_all_servers_down_gives_up(servers):
+    servers.answers = {CDS: RuntimeError('down'), HARVARD: RuntimeError('down')}
+    assert exposure.lookup_magnitudes(*SOUTH, radius_arcsec=3.0) is None
+    assert servers.asked == [CDS, HARVARD, HARVARD]
+    assert servers.cached == [True, False, False]  # a retry must not replay a stored error page
+
+
+# --- names in the local catalogs ---------------------------------------------
+
+def test_a_name_in_the_local_catalog_needs_no_name_service(outage, monkeypatch):
+    sesame = Mock(side_effect=AssertionError('name service must not be asked'))
+    monkeypatch.setattr(exposure, 'resolve_target_coords', sesame)
+    monkeypatch.setattr(exofop.catalog, '_query_target_coordinates',
+                        lambda name: {'ra': 61.33, 'dec': 20.16, 'source': 'nasa'})
+    monkeypatch.setattr(exposure, 'lookup_magnitudes', lambda *a, **k: ({'gp': 11.1}, 'PS1'))
+    result = lookup()
+    assert (result['ok'], result['ra'], result['dec'], result['mags']) == (True, 61.33, 20.16, {'gp': 11.1})
+
+
+def test_a_name_missing_from_the_local_catalog_still_uses_the_name_service(outage, monkeypatch):
+    monkeypatch.setattr(exofop.catalog, '_query_target_coordinates', lambda name: None)
+    monkeypatch.setattr(exposure, 'resolve_target_coords', lambda name: (1.0, 2.0))
+    monkeypatch.setattr(exposure, 'lookup_magnitudes', lambda *a, **k: ({'gp': 10}, 'PS1'))
+    assert lookup()['ra'] == 1.0

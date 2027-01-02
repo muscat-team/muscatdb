@@ -5,6 +5,8 @@ query and the full ``optimize`` orchestration need the network and are not
 exercised here.
 """
 
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 
@@ -483,6 +485,8 @@ def test_query_gaia_vizier_surfaces_server_error(monkeypatch):
         def __init__(self, *a, **k):
             pass
 
+        _session = SimpleNamespace()
+
         def query_region_async(self, *a, **k):
             return _FakeResponse()
 
@@ -528,6 +532,34 @@ def test_query_gaia_field_falls_back_to_vizier_when_esa_fails(monkeypatch):
     result = fov.query_gaia_field(10.0, -20.0, radius_arcsec=60.0)
     assert result is vizier_stars
     assert result.error is None
+
+
+def test_query_gaia_field_tries_each_vizier_copy_in_turn(monkeypatch):
+    def stars(n, error=None):
+        return fov.StarField(*[np.ones(n)] * 4, source="mock", error=error)
+
+    asked = {}
+
+    class _Vizier:
+        def __init__(self, *, vizier_server, timeout, **kwargs):
+            asked[vizier_server] = timeout
+            raise RuntimeError("404 Not Found")
+
+    monkeypatch.setattr(fov, "_query_gaia_esa", lambda *a, **k: stars(0, "ESA down"))
+    monkeypatch.setattr("astroquery.vizier.Vizier", _Vizier)
+    assert "404 Not Found" in fov.query_gaia_field(10.0, -20.0, radius_arcsec=60.0).error
+    assert list(asked) == ["vizier.cds.unistra.fr", "vizier.cfa.harvard.edu", "vizier.idia.ac.za"]
+    # The South African copy takes about 15 s; all of them must fit in nginx's 60 s.
+    assert asked["vizier.idia.ac.za"] >= 20
+    assert fov._GAIA_TIMEOUT_S + sum(asked.values()) < 60
+
+    for working in asked:
+        monkeypatch.setattr(
+            fov, "_query_gaia_vizier",
+            lambda *a, server, **k: stars(3) if server == working else stars(0, "404 Not Found"),
+        )
+        result = fov.query_gaia_field(10.0, -20.0, radius_arcsec=60.0)
+        assert (len(result), result.error) == (3, None)
 
 
 def test_query_gaia_field_reports_combined_error_when_both_sources_fail(monkeypatch):
@@ -648,7 +680,7 @@ def test_gaia_transport_timeouts_are_reported(monkeypatch):
         raise httpx.ReadTimeout("ESA timed out")
 
     def query(self, *args, **kwargs):
-        assert self.TIMEOUT == 5.0
+        assert self.TIMEOUT == (25.0 if self.VIZIER_SERVER == "vizier.idia.ac.za" else 5.0)
         raise TimeoutError("VizieR timed out")
 
     monkeypatch.setattr(httpx, "post", post)

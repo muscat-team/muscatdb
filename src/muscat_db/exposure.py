@@ -110,26 +110,39 @@ PS1_TO_BAND = {"gmag": "gp", "rmag": "rp", "imag": "ip", "zmag": "zs"}
 # Catalogs queried for griz photometry, in priority order. Pan-STARRS DR1
 # covers Dec > -30; SkyMapper DR2 fills the southern sky. ``dec_range`` gates
 # each catalog to where it has coverage so we don't waste queries.
+CDS_VIZIER = "vizier.cds.unistra.fr"
+HARVARD_VIZIER = "vizier.cfa.harvard.edu"
+# Pan-STARRS at its home archive, which does not depend on VizieR.
+_MAST_PS1 = "catalogs.mast.stsci.edu"
+
+# "servers" are asked in order until one answers.
 _GRIZ_CATALOGS = (
     {
         "name": "II/349/ps1",  # Pan-STARRS DR1
         "label": "Pan-STARRS DR1",
         "cols": {"gmag": "gp", "rmag": "rp", "imag": "ip", "zmag": "zs"},
         "dec_range": (-30.0, 90.0),
+        "servers": (CDS_VIZIER, _MAST_PS1),
     },
     {
         "name": "II/358/smss",  # SkyMapper DR2
         "label": "SkyMapper DR2",
         "cols": {"gPSF": "gp", "rPSF": "rp", "iPSF": "ip", "zPSF": "zs"},
         "dec_range": (-90.0, 10.0),
+        "servers": (CDS_VIZIER, HARVARD_VIZIER),
     },
 )
 
 # Progressively widen the cone search until a match is found.
 _LOOKUP_RADII_ARCSEC = (3.0, 5.0, 10.0)
 
-# Retry transient Vizier failures with exponential backoff.
-_VIZIER_RETRIES = 3
+# The CDS timeout is short so that a CDS that hangs leaves the next server most
+# of the "measured" stage above.
+_VIZIER_CDS_TIMEOUT_S = 5.0
+_VIZIER_TIMEOUT_S = 60.0
+_MAST_PS1_TIMEOUT_S = 10.0
+# Harvard has redirected queries to themselves (2027-01-02).
+VIZIER_MAX_REDIRECTS = 3
 _VIZIER_BACKOFF_SEC = 1.0
 
 # Telescope reference values used to scale the MuSCAT3 calibration and set
@@ -568,23 +581,77 @@ def _clean_mag(val) -> float | None:
     return fval
 
 
-def _query_vizier_catalog(coord, catalog: str, columns: list[str], radius_arcsec: float):
-    """Query a single Vizier catalog with retry/backoff.
+def _query_ps1_mast(coord, radius_arcsec: float):
+    """Pan-STARRS DR1 mean PSF magnitudes at MAST, as VizieR's II/349/ps1 names them."""
+    from astropy.table import Table
+    from muscat_db import http_client
+
+    mags = {"gmag": "gMeanPSFMag", "rmag": "rMeanPSFMag", "imag": "iMeanPSFMag", "zmag": "zMeanPSFMag"}
+    response = http_client.get_sync_client().get(
+        f"https://{_MAST_PS1}/api/v0.1/panstarrs/dr1/mean.json",
+        params={
+            "ra": coord.ra.deg, "dec": coord.dec.deg, "radius": radius_arcsec / 3600,
+            "nDetections.gt": 2, "pagesize": 50,
+            "columns": f"[raMean,decMean,{','.join(mags.values())}]",
+        },
+        timeout=_MAST_PS1_TIMEOUT_S, follow_redirects=True,
+    )
+    response.raise_for_status()
+    rows = response.json()["data"]
+    if not rows:
+        return None
+    ra, dec, *bands = zip(*rows)
+    table = Table({name: np.round(values, 4) for name, values in zip(mags, bands)})
+    table["_r"] = coord.separation(SkyCoord(ra * u.deg, dec * u.deg)).arcsec
+    table.sort("_r")
+    return table
+
+
+def _query_vizier_catalog(coord, catalog: str, columns: list[str], radius_arcsec: float,
+                          servers: list[str]):
+    """Query a VizieR catalog at the first of *servers* that answers.
+
+    A server that fails is removed from *servers*, so a caller that passes the
+    same list again does not wait for it twice. The last one is kept and gets a
+    second try. An answer without a match ends the query.
 
     Returns the matched, distance-sorted table, or None if no rows or all
     attempts failed.
     """
-    _Vizier.ROW_LIMIT = -1
-    _Vizier.columns = columns
+    from muscat_db.fov import _vizier_server_error
+
+    attempts = len(servers) + 1
     last_exc: Exception | None = None
-    for attempt in range(_VIZIER_RETRIES):
+    for attempt in range(attempts):
+        server = servers[0]
         try:
-            result = _Vizier.query_region(
-                coord, radius=radius_arcsec * u.arcsec, catalog=catalog
+            if server == _MAST_PS1:
+                return _query_ps1_mast(coord, radius_arcsec)
+            # One instance per request: the shared one is not safe to
+            # reconfigure while other threads query with it.
+            vizier = _Vizier(
+                vizier_server=server, columns=columns, row_limit=-1,
+                timeout=_VIZIER_CDS_TIMEOUT_S if server == CDS_VIZIER else _VIZIER_TIMEOUT_S,
             )
-        except Exception as exc:  # transient network/server error → retry
+            vizier._session.max_redirects = VIZIER_MAX_REDIRECTS
+            # astroquery keeps answers on disk, error pages with status 200
+            # included, so only the first attempt may use that cache.
+            response = vizier.query_region_async(
+                coord, radius=radius_arcsec * u.arcsec, catalog=catalog, cache=attempt == 0
+            )
+            # astroquery parses a failed answer to an empty result, which would
+            # pass for "no match".
+            response.raise_for_status()
+            error = _vizier_server_error(response.text)
+            if error or not response.text.startswith("<?xml"):
+                raise RuntimeError(error or "VizieR did not return a VOTable")
+            result = vizier._parse_result(response)
+        except Exception as exc:  # network/server error → next attempt
             last_exc = exc
-            time.sleep(_VIZIER_BACKOFF_SEC * (2 ** attempt))
+            if len(servers) > 1:
+                servers.pop(0)
+            elif attempt < attempts - 1:
+                time.sleep(_VIZIER_BACKOFF_SEC)
             continue
         if not result or catalog not in [r.meta.get("name") for r in result]:
             return None
@@ -593,7 +660,7 @@ def _query_vizier_catalog(coord, catalog: str, columns: list[str], radius_arcsec
             cat.sort("_r")
         return cat if len(cat) else None
     logger.warning("Vizier query for %s failed after %d attempts: %s",
-                   catalog, _VIZIER_RETRIES, last_exc)
+                   catalog, attempts, last_exc)
     return None
 
 
@@ -668,18 +735,22 @@ def lookup_magnitudes(
 
     radii = (radius_arcsec,) if radius_arcsec is not None else _LOOKUP_RADII_ARCSEC
 
+    cds_failed = False
     for entry in _GRIZ_CATALOGS:
         dec_lo, dec_hi = entry["dec_range"]
         if not (dec_lo <= dec <= dec_hi):
             continue
         col_map = entry["cols"]
         columns = ["_r", *col_map.keys()]
+        # A server that fails is dropped for the rest of this lookup.
+        servers = [s for s in entry["servers"] if not (cds_failed and s == CDS_VIZIER)]
         for radius in radii:
             # One process-wide gate covers single lookups, batch lookups, and
             # calibration workers. Per-request executors can therefore never
             # multiply outbound catalog concurrency beyond this ceiling.
             with _CATALOG_CALL_SLOTS:
-                cat = _query_vizier_catalog(coord, entry["name"], columns, radius)
+                cat = _query_vizier_catalog(coord, entry["name"], columns, radius, servers)
+            cds_failed = CDS_VIZIER not in servers
             if cat is None:
                 continue
             mags = _extract_mags(cat, col_map)
@@ -827,14 +898,21 @@ def lookup_target_magnitudes(target: str):
     why measured photometry was unavailable. The whole lookup shares one
     wall-clock budget (``_LOOKUP_TOTAL_TIMEOUT_S``); a stage that runs out of
     time counts as unavailable and the next fallback is tried.
+
+    The position comes from the local NASA/TOI catalogs when they list the
+    target, so those names need no online name service.
     """
-    from muscat_db import exofop
+    from muscat_db import catalog, exofop
 
     deadline = time.monotonic() + _LOOKUP_TOTAL_TIMEOUT_S
     reasons = []
-    coords = _run_stage("resolve", deadline, resolve_target_coords, target)
-    if coords is _STAGE_TIMED_OUT:
-        coords = None
+    local = catalog.resolve_target_astrometry(target, allow_remote=False)
+    if local:
+        coords = (local["ra"], local["dec"])
+    else:
+        coords = _run_stage("resolve", deadline, resolve_target_coords, target)
+        if coords is _STAGE_TIMED_OUT:
+            coords = None
     if coords:
         mags = source = None
         try:
